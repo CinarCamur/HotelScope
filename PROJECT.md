@@ -21,6 +21,12 @@ HotelScope helps hotel staff turn guest reviews into actionable complaints. A ma
 
 These examples describe intended behavior. Department names are illustrative until the team agrees on a taxonomy.
 
+## Complaint management (confirmed scope)
+
+Staff can view and update the status of each complaint from Open through In Progress to Resolved. Track this status separately from the review's AI analysis status. Each complaint stays linked to its original review.
+
+For example, if one review reports dirty sheets and a broken AC unit, housekeeping can resolve the sheets complaint while the AC complaint remains In Progress.
+
 ## Scope after the first demo
 
 Group similar complaints, highlight recurring issues and add sentiment analysis and summaries for managers. Keep separate guest reports traceable when grouping them. Live platform integrations, multi-hotel administration and model training are outside the first demo. Use synthetic examples in the public repository.
