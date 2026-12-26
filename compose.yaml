@@ -1,0 +1,86 @@
+x-admin: &admin
+  POSTGRES_USER: ${POSTGRES_USER:-hotelscope}
+  POSTGRES_DB: ${POSTGRES_DB:-hotelscope}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
+x-database: &database
+  POSTGRES_HOST: db
+  POSTGRES_DB: ${POSTGRES_DB:-hotelscope}
+
+services:
+  db:
+    image: postgres:17-bookworm
+    environment: *admin
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  provision:
+    build: ./backend
+    command: ["python", "provision.py"]
+    environment:
+      <<: *admin
+      POSTGRES_HOST: db
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
+      MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  migrate:
+    profiles: ["tools"]
+    build: ./backend
+    entrypoint: ["alembic"]
+    environment:
+      <<: *database
+      POSTGRES_USER: hotelscope_migrator
+      POSTGRES_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/alembic:/app/alembic
+      - ./backend/alembic.ini:/app/alembic.ini:ro
+
+  backend:
+    build: ./backend
+    environment:
+      <<: *database
+      POSTGRES_USER: hotelscope_app
+      POSTGRES_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
+      WATCHFILES_FORCE_POLLING: "true"
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - ./backend/app:/app/app:ro
+      - ./backend/tests:/app/tests:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=5)"]
+      interval: 10s
+      start_interval: 2s
+      start_period: 10s
+      timeout: 6s
+      retries: 3
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:5173"
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/tests:/app/tests:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
+      - ./frontend/tsconfig.json:/app/tsconfig.json:ro
+      - ./frontend/components.json:/app/components.json:ro
+
+volumes:
+  postgres_data:
