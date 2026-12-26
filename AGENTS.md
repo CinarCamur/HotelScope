@@ -8,6 +8,18 @@ These instructions apply throughout the repository. Both developers work across 
 2. Check the current branch and working tree with `git status -sb`. Read relevant code, tests and any more specific instructions. Preserve other contributors' changes.
 3. Identify the requested outcome. Keep changes focused. If a material decision is unresolved or the task conflicts with a documented decision, explain the impact and ask one focused question before changing the affected design. Continue independent work.
 
+## Implementation autonomy and approval
+
+Within the requested task, proceed without a mandatory upfront plan or separate approval for routine work. You may create and edit files, refactor, debug, write and run tests, and try alternative implementations. You may add small, task-specific dependencies that fit the agreed stack. Explain any added dependency in the handoff.
+
+Get explicit approval from the developer before you:
+
+- Replace a core technology or change the AI architecture, including the two-layer routing policy.
+- Make a major database schema change, such as restructuring core relationships or dropping stored data.
+- Push to a remote branch or merge changes. Approval to push does not authorize a merge.
+
+If the developer already authorized a specific action, proceed within that scope without asking again.
+
 ## Shared conventions
 
 - Work on a task branch. Keep `main` for reviewed changes. Avoid force pushes, destructive resets and unrelated refactors.
