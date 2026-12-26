@@ -2,9 +2,25 @@
 
 This document records the target design for the [first demo](PROJECT.md). Check the repository before assuming a service or command already exists.
 
+## Confirmed technology stack
+
+Use these choices when scaffolding HotelScope. Follow [AGENTS.md](AGENTS.md) for changes to the agreed architecture.
+
+| Area | Technology | Role |
+| --- | --- | --- |
+| Frontend | React, TypeScript and Vite | Build typed UI components and run the development server and production build. |
+| Styling and components | Tailwind CSS and shadcn/ui | Style the interface and customize reusable components. |
+| Backend | Python and FastAPI | Validate requests and expose the HTTP API. |
+| Database | PostgreSQL | Store reviews, complaints and their relationships. |
+| Data access | SQLAlchemy | Map Python objects to database tables and manage transactions. |
+| Schema migrations | Alembic | Apply versioned schema changes across developer databases. |
+| Review analysis | OpenAI Decisions API and a reasoning model | Follow the [two-layer routing policy](#analysis-policy). |
+| Local services | Docker Compose | Run the frontend, backend and database together on Windows and macOS. |
+| Version control | Git and GitHub | Share code, migrations and documentation in one repository. |
+
 ## Development environment
 
-Use one repository and Docker Compose for the frontend, backend and PostgreSQL on Windows and macOS. OpenAI is an external API. The root `index.html` is the project information page. Keep it separate from the application.
+Use one repository and Docker Compose for the frontend, backend and PostgreSQL on Windows and macOS. OpenAI is an external API. The root `index.html` is the project information page. Keep it separate from the application. Add directories as they become useful.
 
 | Planned location | Responsibility |
 | --- | --- |
@@ -12,8 +28,6 @@ Use one repository and Docker Compose for the frontend, backend and PostgreSQL o
 | `frontend/` | Review entry and results. Send HTTP requests to the backend. |
 | `backend/` | Validate input, persist reviews, call OpenAI, enforce routing rules and serve results. |
 | `backend/tests/` | Test routing, persistence and API behavior using synthetic inputs. |
-
-The proposed stack is React with TypeScript and Vite, plus Python with FastAPI, SQLAlchemy and Alembic. Confirm these choices before scaffolding. Add directories as they become useful.
 
 Use images for both amd64 and arm64. Avoid absolute host paths and host dependency folders. Use source mounts for development and keep dependencies inside containers. The browser must use a host-accessible API URL or a frontend proxy. The backend reaches PostgreSQL by Compose service name. Each developer has a separate local database. Share migrations and synthetic seed data through Git.
 
