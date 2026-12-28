@@ -1,6 +1,6 @@
 # HotelScope
 
-This milestone runs a React connection status page, FastAPI and PostgreSQL 17 locally. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
+Milestone 2 adds the [approved v1.2 database schema](docs/DATABASE.md), SQLAlchemy 2 models and an Alembic migration to the React connection status page, FastAPI and PostgreSQL 17. Review intake, authentication and analysis services are still planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
 
 ## Prerequisites
 
@@ -53,6 +53,8 @@ Open [HotelScope](http://localhost:5173). Vite starts independently and retries 
 
 Web ports bind to loopback. PostgreSQL is only available inside Compose at `db:5432`. A successful `SELECT 1` returns HTTP 200. Database failure returns HTTP 503 with `{"backend":"ok","database":"unavailable"}`. If the API is unreachable the page reports the database as **Unknown**.
 
+**Connected** confirms database connectivity only. An empty database also passes the health check. After provisioning succeeds, [install or upgrade the schema](#migrations) in a second terminal, including on an existing Milestone 1 volume.
+
 Press Ctrl+C to stop the foreground stack or run `docker compose stop` in another terminal. The named `postgres_data` volume persists across stops and container recreation. Never use `down -v` to troubleshoot a connection failure.
 
 ## Existing volumes
@@ -82,19 +84,24 @@ docker compose exec backend pip check
 
 The frontend tests use Node's built-in test runner. Backend tests need the local database and include a deliberately slow query that PostgreSQL cancels. The probe allows 0.5 seconds for pool checkout, 2 seconds to connect, 1 second per statement and 4 seconds overall. Docker's HTTP client waits 5 seconds. The browser deadline is 6 seconds.
 
+Ordinary backend discovery runs health and offline ORM tests and skips the database integrity class. Follow [Isolated database integrity tests](docs/INTEGRITY_TESTS.md) to verify PostgreSQL constraints, schema definitions, permissions and persistence with disposable fixtures. Run that Compose file separately from the development stack.
+
 ### Migrations
 
-Use the separate `migrate` service while the stack is running. Build it on first use and after backend dependency changes. Application startup does not apply schema migrations automatically.
+Application startup does not apply migrations. For a fresh installation, complete [Start](#start) first. For a Milestone 1 installation, follow [Existing volumes](#existing-volumes) and start the stack with the original volume and credentials. In both cases, run the following while the stack is running. Build the separate `migrate` service on first use and after backend dependency changes.
 
 ```sh
 docker compose build migrate
 docker compose run --rm --no-deps migrate upgrade head
+docker compose run --rm --no-deps migrate current
 docker compose run --rm --no-deps migrate check
 ```
 
-There are no business tables yet. The migration role can create objects in the public schema. The runtime role has connection and schema usage privileges. Future migrations must grant `hotelscope_app` only the table and sequence access they need. Keep migration metadata private to the migrator and administrator.
+At Milestone 2, `current` should report `a137d82f0c49 (head)` and `check` should find no new upgrade operations. The initial revision creates 17 application tables and seeds four roles and seven review sources, including `IN_PERSON`. It creates no hotels, accounts or guest data. Repeating `upgrade head` on an up-to-date database leaves the seeds in place. Never downgrade a development volume to test installation. The initial downgrade drops the application tables and their data.
 
-Import new models in `backend/alembic/env.py` so they appear in `Base.metadata`. Run `docker compose run --rm --no-deps migrate revision --autogenerate -m "describe change"`. Review the generated file in `backend/alembic/versions` before upgrading, especially any proposed removals. The migration directory is writable by this service.
+The administrator provisions logins. `hotelscope_migrator` owns the migrated objects and maintains Alembic metadata. FastAPI uses `hotelscope_app` with [restricted table and column privileges](docs/DATABASE.md#dependency-order-and-grants). Lookups are read-only, history and feedback are append-only, and account reads exclude credentials. The application cannot administer the schema or physically delete records.
+
+Register new models in `backend/app/models/__init__.py`. Alembic imports that package before reading `Base.metadata`. Run `docker compose run --rm --no-deps migrate revision --autogenerate -m "describe change"`. Review the generated file in `backend/alembic/versions` before upgrading, especially any proposed removals. The migration directory is writable by this service.
 
 ### Dependencies
 
