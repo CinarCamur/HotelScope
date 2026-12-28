@@ -1,0 +1,71 @@
+# Standalone test project. Never merge with the development Compose file.
+name: hs_integrity_${INTEGRITY_ID:?Generate a fresh test ID}
+
+x-db: &db
+  POSTGRES_HOST: integrity-db
+  POSTGRES_DB: hs_integrity_${INTEGRITY_ID}
+x-admin: &admin
+  <<: *db
+  POSTGRES_USER: integrity_admin
+  POSTGRES_PASSWORD: ${INTEGRITY_ADMIN_PASSWORD:?Use a disposable password}
+x-client: &client
+  image: hs_integrity_${INTEGRITY_ID}-runner
+  pull_policy: never
+  volumes:
+    - ./backend/app:/app/app:ro
+    - ./backend/tests:/app/tests:ro
+    - ./backend/alembic:/app/alembic:ro
+    - ./backend/alembic.ini:/app/alembic.ini:ro
+    - ./backend/provision.py:/app/provision.py:ro
+
+services:
+  integrity-db:
+    image: postgres:17-bookworm
+    environment: *admin
+    command: ["postgres", "-c", "hotelscope.integrity_id=${INTEGRITY_ID}"]
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      retries: 20
+
+  provision:
+    <<: *client
+    environment:
+      <<: *admin
+      APP_PASSWORD: ${INTEGRITY_APP_PASSWORD:?Use a disposable password}
+      MIGRATION_PASSWORD: ${INTEGRITY_MIGRATION_PASSWORD:?Use a disposable password}
+    command: ["python", "provision.py"]
+    depends_on:
+      integrity-db:
+        condition: service_healthy
+
+  migrate:
+    <<: *client
+    environment:
+      <<: *db
+      POSTGRES_USER: hotelscope_migrator
+      POSTGRES_PASSWORD: ${INTEGRITY_MIGRATION_PASSWORD}
+    command: ["sh", "-ec", "alembic upgrade head && alembic check"]
+    depends_on:
+      provision:
+        condition: service_completed_successfully
+
+  test:
+    <<: *client
+    build: ./backend
+    environment:
+      <<: *db
+      POSTGRES_USER: hotelscope_app
+      POSTGRES_PASSWORD: ${INTEGRITY_APP_PASSWORD}
+      MIGRATION_PASSWORD: ${INTEGRITY_MIGRATION_PASSWORD}
+      INTEGRITY_ID: ${INTEGRITY_ID}
+    command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  default:
+    internal: true

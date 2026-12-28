@@ -1,6 +1,7 @@
 from alembic import context
 from sqlalchemy import create_engine
 
+from app import models  # Register every application table before Alembic reads metadata.
 from app.database import Base, database_url
 
 
