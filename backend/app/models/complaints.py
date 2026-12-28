@@ -7,8 +7,10 @@ from uuid import UUID
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Computed,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -25,6 +27,7 @@ from .common import Timestamps, UUIDPrimaryKey, code_check, nonblank, reference
 if TYPE_CHECKING:
     from .analysis import AnalysisIssue
     from .history import ComplaintHistory
+    from .notifications import ComplaintMention, Notification
     from .organization import Department, Hotel, HotelMembership
     from .reviews import Review
 
@@ -53,28 +56,49 @@ class ComplaintCategory(UUIDPrimaryKey, Timestamps, Base):
     )
 
 
+# Scope zero keeps legacy severity-only references subject to MATCH SIMPLE.
+POLICY_SCOPE = (
+    "CAST(CASE WHEN complaint_type IS NULL THEN 0 "
+    "WHEN complaint_type = 'OPERATIONAL' THEN 1 ELSE 2 END AS smallint)"
+)
+
+
 class SLAPolicy(UUIDPrimaryKey, Timestamps, Base):
     __tablename__ = "sla_policies"
-    immutable_fields = ("severity", "response_time_minutes", "resolution_time_minutes")
+    immutable_fields = (
+        "severity", "response_time_minutes", "resolution_time_minutes", "complaint_type",
+        "policy_scope",
+    )
 
     hotel_id: Mapped[UUID] = mapped_column(PG_UUID)
     severity: Mapped[enums.SeverityLevel] = mapped_column(enums.SEVERITY_LEVEL)
     response_time_minutes: Mapped[int] = mapped_column(Integer)
     resolution_time_minutes: Mapped[int] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    complaint_type: Mapped[enums.ComplaintType | None] = mapped_column(
+        enums.COMPLAINT_TYPE, sort_order=93,
+    )
+    policy_scope: Mapped[int] = mapped_column(
+        SmallInteger, Computed(POLICY_SCOPE, persisted=True), sort_order=94,
+    )
 
     hotel: Mapped[Hotel] = relationship(viewonly=True)
 
     __table_args__ = (
         reference(["hotel_id"], ["hotels.id"]),
         CheckConstraint("updated_at >= created_at", name="timestamps"),
-        UniqueConstraint("hotel_id", "severity", "id"),
+        UniqueConstraint("hotel_id", "policy_scope", "severity", "id"),
+        CheckConstraint(
+            "complaint_type IS DISTINCT FROM 'IMPROVEMENT' OR severity <> 'CRITICAL' "
+            "OR (response_time_minutes = 5 AND resolution_time_minutes = 1440)",
+            name="critical_improvement",
+        ),
         CheckConstraint(
             "response_time_minutes > 0 AND resolution_time_minutes >= response_time_minutes",
             name="limits",
         ),
         Index(
-            "uq_policy_active", "hotel_id", "severity", unique=True,
+            "uq_policy_active", "hotel_id", "policy_scope", "severity", unique=True,
             postgresql_where=text("is_active"),
         ),
     )
@@ -82,7 +106,10 @@ class SLAPolicy(UUIDPrimaryKey, Timestamps, Base):
 
 class Complaint(UUIDPrimaryKey, Timestamps, Base):
     __tablename__ = "complaints"
-    immutable_fields = ("created_by", "manual_request_key", "manual_request_hash", "is_intake")
+    immutable_fields = (
+        "created_by", "manual_request_key", "manual_request_hash", "is_intake",
+        "location", "manual_request_version", "policy_scope",
+    )
 
     hotel_id: Mapped[UUID] = mapped_column(PG_UUID)
     review_id: Mapped[UUID] = mapped_column(PG_UUID)
@@ -110,6 +137,14 @@ class Complaint(UUIDPrimaryKey, Timestamps, Base):
     due_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), sort_order=92)
     deleted_by: Mapped[UUID | None] = mapped_column(PG_UUID, sort_order=92)
+    complaint_type: Mapped[enums.ComplaintType | None] = mapped_column(
+        enums.COMPLAINT_TYPE, sort_order=93,
+    )
+    location: Mapped[str | None] = mapped_column(String(120), sort_order=94)
+    manual_request_version: Mapped[int | None] = mapped_column(SmallInteger, sort_order=95)
+    policy_scope: Mapped[int] = mapped_column(
+        SmallInteger, Computed(POLICY_SCOPE, persisted=True), sort_order=96,
+    )
 
     hotel: Mapped[Hotel] = relationship(viewonly=True)
     review: Mapped[Review] = relationship(viewonly=True)
@@ -133,11 +168,13 @@ class Complaint(UUIDPrimaryKey, Timestamps, Base):
         viewonly=True,
     )
     history: Mapped[list[ComplaintHistory]] = relationship(
+        foreign_keys="[ComplaintHistory.hotel_id, ComplaintHistory.complaint_id]",
         viewonly=True,
         order_by="ComplaintHistory.event_number",
     )
     comments: Mapped[list[ComplaintComment]] = relationship(viewonly=True)
     predictions: Mapped[list[AnalysisIssue]] = relationship(viewonly=True)
+    notifications: Mapped[list[Notification]] = relationship(viewonly=True)
 
     __table_args__ = (
         reference(["hotel_id"], ["hotels.id"]),
@@ -168,8 +205,11 @@ class Complaint(UUIDPrimaryKey, Timestamps, Base):
             ["hotel_memberships.hotel_id", "hotel_memberships.id"],
         ),
         reference(
-            ["hotel_id", "severity", "sla_policy_id"],
-            ["sla_policies.hotel_id", "sla_policies.severity", "sla_policies.id"],
+            ["hotel_id", "policy_scope", "severity", "sla_policy_id"],
+            [
+                "sla_policies.hotel_id", "sla_policies.policy_scope",
+                "sla_policies.severity", "sla_policies.id",
+            ],
         ),
         reference(
             ["hotel_id", "deleted_by"],
@@ -183,6 +223,12 @@ class Complaint(UUIDPrimaryKey, Timestamps, Base):
         nonblank("title"),
         nonblank("description"),
         nonblank("resolution_note", optional=True),
+        nonblank("location", optional=True),
+        CheckConstraint(
+            "CASE WHEN created_by IS NULL THEN manual_request_version IS NULL "
+            "ELSE manual_request_version IS NOT NULL AND manual_request_version IN (1, 2) END",
+            name="request_version",
+        ),
         CheckConstraint(
             "num_nonnulls(created_by, manual_request_key, manual_request_hash) IN (0, 3) "
             "AND (manual_request_hash IS NULL OR octet_length(manual_request_hash) = 32) "
@@ -231,7 +277,9 @@ class ComplaintComment(UUIDPrimaryKey, Timestamps, Base):
     content: Mapped[str] = mapped_column(Text)
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), sort_order=92)
     deleted_by: Mapped[UUID | None] = mapped_column(PG_UUID, sort_order=92)
+    edited_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), sort_order=93)
 
+    mentions: Mapped[list[ComplaintMention]] = relationship(viewonly=True)
     hotel: Mapped[Hotel] = relationship(viewonly=True)
     complaint: Mapped[Complaint] = relationship(viewonly=True)
     author: Mapped[HotelMembership] = relationship(
@@ -257,5 +305,10 @@ class ComplaintComment(UUIDPrimaryKey, Timestamps, Base):
         CheckConstraint("updated_at >= created_at", name="timestamps"),
         CheckConstraint("(deleted_at IS NULL) = (deleted_by IS NULL)", name="deletion"),
         nonblank("content"),
+        UniqueConstraint("hotel_id", "complaint_id", "id"),
+        CheckConstraint(
+            "edited_at IS NULL OR edited_at BETWEEN created_at AND updated_at",
+            name="edit_time",
+        ),
         Index("ix_complaint_comments_timeline", "complaint_id", "created_at", "id"),
     )

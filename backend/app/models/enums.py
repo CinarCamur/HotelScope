@@ -13,6 +13,7 @@ class ComplaintStatus(StrEnum):
     RESOLVED = "RESOLVED"
     REOPENED = "REOPENED"
     CANCELLED = "CANCELLED"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
 
 
 class ComplaintEventType(StrEnum):
@@ -21,6 +22,29 @@ class ComplaintEventType(StrEnum):
     CORRECTION = "CORRECTION"
     DELETED = "DELETED"
     RESTORED = "RESTORED"
+    CLASSIFIED = "CLASSIFIED"
+    ACTION_PLAN = "ACTION_PLAN"
+    FINAL_DEADLINE = "FINAL_DEADLINE"
+    TRANSFER_REQUEST = "TRANSFER_REQUEST"
+
+
+class StayStatus(StrEnum):
+    CURRENT = "CURRENT"
+    PAST = "PAST"
+    UNKNOWN = "UNKNOWN"
+
+
+class ComplaintType(StrEnum):
+    OPERATIONAL = "OPERATIONAL"
+    IMPROVEMENT = "IMPROVEMENT"
+
+
+class CancellationCode(StrEnum):
+    DUPLICATE = "DUPLICATE"
+    INVALID = "INVALID"
+    AI_MISCLASSIFICATION = "AI_MISCLASSIFICATION"
+    GUEST_WITHDRAWN = "GUEST_WITHDRAWN"
+    OTHER = "OTHER"
 
 
 class AnalysisStatus(StrEnum):
@@ -80,6 +104,9 @@ COMPLAINT_STATUS = ENUM(ComplaintStatus, name="complaint_status", metadata=Base.
 COMPLAINT_EVENT_TYPE = ENUM(
     ComplaintEventType, name="complaint_event_type", metadata=Base.metadata
 )
+STAY_STATUS = ENUM(StayStatus, name="stay_status", metadata=Base.metadata)
+COMPLAINT_TYPE = ENUM(ComplaintType, name="complaint_type", metadata=Base.metadata)
+CANCELLATION_CODE = ENUM(CancellationCode, name="cancellation_code", metadata=Base.metadata)
 ANALYSIS_STATUS = ENUM(AnalysisStatus, name="analysis_status", metadata=Base.metadata)
 SEVERITY_LEVEL = ENUM(SeverityLevel, name="severity_level", metadata=Base.metadata)
 TRIGGER_TYPE = ENUM(TriggerType, name="trigger_type", metadata=Base.metadata)

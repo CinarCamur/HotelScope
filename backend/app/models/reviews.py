@@ -60,6 +60,7 @@ class Review(UUIDPrimaryKey, Timestamps, Base):
         "language_code",
         "reviewed_at",
         "created_by",
+        "stay_status",
     )
 
     hotel_id: Mapped[UUID] = mapped_column(PG_UUID)
@@ -78,6 +79,9 @@ class Review(UUIDPrimaryKey, Timestamps, Base):
     created_by: Mapped[UUID] = mapped_column(PG_UUID)
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), sort_order=92)
     deleted_by: Mapped[UUID | None] = mapped_column(PG_UUID, sort_order=92)
+    stay_status: Mapped[enums.StayStatus] = mapped_column(
+        enums.STAY_STATUS, server_default="UNKNOWN", sort_order=93,
+    )
 
     hotel: Mapped[Hotel] = relationship(viewonly=True)
     source: Mapped[ReviewSource] = relationship(viewonly=True)

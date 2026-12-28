@@ -1,0 +1,72 @@
+"""Resolve authority inside the operation's transaction, never from its payload."""
+
+from typing import Protocol
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Department, Hotel, HotelMembership, Role, User
+
+from .errors import AccessDenied
+from .policies import Actor, RoleCode
+
+
+class IdentityProvider(Protocol):
+    """A trusted application adapter supplies only the authenticated principal."""
+
+    def current_user_id(self) -> UUID: ...
+
+
+async def resolve_actor(
+    session: AsyncSession, identity: IdentityProvider, hotel_id: UUID,
+) -> Actor:
+    """For ordinary operations. Administrative writes need exclusive locks instead."""
+    user_id = identity.current_user_id()
+    if not isinstance(user_id, UUID) or user_id.version != 4:
+        raise AccessDenied()
+
+    # Only granted user columns participate. No ORM identity or lazy graph escapes.
+    membership_query = (
+        select(HotelMembership.id, HotelMembership.department_id, Role.code, Department.is_active)
+        .select_from(HotelMembership)
+        .join(HotelMembership.user)
+        .join(HotelMembership.role)
+        .outerjoin(HotelMembership.department)
+        .where(
+            HotelMembership.hotel_id == hotel_id,
+            HotelMembership.user_id == user_id,
+            HotelMembership.is_active,
+            User.is_active,
+            User.deleted_at.is_(None),
+            Department.deleted_at.is_(None),
+        )
+    )
+
+    # Avoid locking foreign hotels. Serialize with suspension and eligibility
+    # changes, then re-read fresh facts after any wait at READ COMMITTED.
+    hotel = await session.scalar(
+        select(Hotel.id)
+        .where(
+            Hotel.id == hotel_id, Hotel.is_active, Hotel.deleted_at.is_(None),
+            membership_query.exists(),
+        )
+        .with_for_update(read=True)
+    )
+    if hotel is None:
+        raise AccessDenied()
+    membership = (await session.execute(membership_query)).one_or_none()
+    if membership is None:
+        raise AccessDenied()
+
+    membership_id, department_id, code, department_active = membership
+    try:
+        role = RoleCode(code)
+    except ValueError:
+        raise AccessDenied() from None
+    if role == RoleCode.HOTEL_MANAGER:
+        if department_id is not None:
+            raise AccessDenied()
+    elif not department_active:
+        raise AccessDenied()
+    return Actor(user_id, membership_id, hotel, department_id, role)

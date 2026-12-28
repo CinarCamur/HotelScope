@@ -1,7 +1,6 @@
 """PostgreSQL 17 integration tests. See docs/INTEGRITY_TESTS.md for the isolated runner."""
 
 import os
-import re
 import unittest
 from contextlib import contextmanager
 from datetime import timedelta
@@ -15,45 +14,12 @@ from sqlalchemy.orm import Session
 from app import models as m
 from app.database import Base, database_url
 from app.models.common import insert_timestamps
+from tests.isolated import RUN_ID, hotel, user, verified_engine
 from tests.schema_contract import UPDATE_COLUMNS, USER_READ, assert_catalog, assert_privileges
 
 
-RUN_ID = os.getenv("INTEGRITY_ID")
 FK, UNIQUE, CHECK, NOT_NULL, DENIED = "23503", "23505", "23514", "23502", "42501"
 MINUTE = timedelta(minutes=1)
-
-
-def verified_engine(url, role):
-    # Refuse even to connect to the normal Compose service. Verify the server
-    # independently before either role can write any fixtures.
-    if not (
-        re.fullmatch("[0-9a-f]{32}", RUN_ID or "")
-        and url.host == "integrity-db"
-        and url.database == f"hs_integrity_{RUN_ID}"
-        and url.username == role
-    ):
-        raise RuntimeError("Refusing non-disposable database configuration")
-
-    engine = sa.create_engine(url, hide_parameters=True)
-    with engine.connect() as conn:
-        identity = conn.exec_driver_sql("""
-            SELECT current_database(), current_user, current_setting('server_version_num')::int / 10000,
-                   current_setting('hotelscope.integrity_id', true), pg_get_userbyid(datdba)
-            FROM pg_database WHERE datname = current_database()
-        """).one()
-    if identity != (url.database, role, 17, RUN_ID, "integrity_admin"):
-        engine.dispose()
-        raise RuntimeError("Disposable server identity mismatch")
-    return engine
-
-
-def user(email):
-    return m.User(first_name="Test", last_name="Operator", email=email,
-                  password_hash="synthetic-non-login")
-
-
-def hotel():
-    return m.Hotel(name="Synthetic", city="Test City", country_code="TR", timezone="UTC")
 
 
 @unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
@@ -287,18 +253,25 @@ class DatabaseIntegrityTests(unittest.TestCase):
     def test_manual_identity_and_hotel_scoped_reservations(self):
         review = self.review(external_review_id="external-1")
         manual = dict(created_by=self.actor.id, manual_request_key=uuid4(),
-                      manual_request_hash=b"x" * 32, is_intake=True)
-        for changes in ({"created_by": None}, {"manual_request_key": None},
+                      manual_request_hash=b"x" * 32, manual_request_version=2, is_intake=True)
+        for changes in ({"created_by": None, "manual_request_version": None}, {"manual_request_key": None},
                         {"manual_request_hash": None}, {"manual_request_hash": b"x" * 31}):
             with self.subTest(changes=changes), self.rejected(CHECK, "ck_complaints_manual_request"):
                 self.ticket(review, **(manual | changes))
         with self.rejected(CHECK, "ck_complaints_manual_request"):
             self.ticket(review, is_intake=True)
+        for version in (None, 0, 3):
+            with self.subTest(version=version), self.rejected(CHECK, "ck_complaints_request_version"):
+                self.ticket(review, **(manual | {"manual_request_version": version}))
+        with self.rejected(CHECK, "ck_complaints_request_version"):
+            self.ticket(review, manual_request_version=2)
         first = self.ticket(review, **manual)
         second = self.ticket(review, **(manual | {"manual_request_key": uuid4()}))
         self.assertNotEqual(first.id, second.id)
+        self.assertIsNone(self.ticket(review).manual_request_version)
         self.ticket(review)
-        self.ticket(review)
+        self.assertEqual(first.manual_request_version, 2)
+        self.assertEqual(review.stay_status, "UNKNOWN")
         self.assertEqual(len(review.complaints), 4)
 
         first.deleted_at = review.deleted_at = self.now
@@ -309,6 +282,11 @@ class DatabaseIntegrityTests(unittest.TestCase):
         with self.rejected(UNIQUE, "uq_reviews_hotel_id_source_id_external_review_id"):
             self.review(external_review_id=review.external_review_id)
         another = self.review()
+        legacy = self.ticket(another, **(manual | {
+            "manual_request_version": 1, "manual_request_key": uuid4(),
+        }))
+        self.db.refresh(legacy)
+        self.assertEqual((legacy.manual_request_version, legacy.manual_request_hash), (1, b"x" * 32))
         with self.rejected(UNIQUE, "uq_complaints_hotel_id_manual_request_key"):
             self.ticket(another, **manual)
         remote = self.review(hotel_id=self.foreign.id, created_by=self.outsider.id,
@@ -325,9 +303,11 @@ class DatabaseIntegrityTests(unittest.TestCase):
             review = self.review(idempotency_key=review_key)
             for index, (key, title) in enumerate(items):
                 ticket = self.ticket(review, title=title, description=f"Broken fixture: {title}",
-                                     created_by=self.actor.id, is_intake=True,
+                                     created_by=self.actor.id, is_intake=True, manual_request_version=2,
                                      manual_request_key=key, manual_request_hash=bytes([index]) * 32)
-                self.event(ticket, 1, new_status=second_status if index else "OPEN")
+                status = second_status if index else "OPEN"
+                self.event(ticket, 1, new_status=status,
+                           resolution_note="Invalid initial resolution" if status == "RESOLVED" else None)
             return review
 
         with self.rejected(CHECK, "ck_complaint_history_transition"):
@@ -403,6 +383,190 @@ class DatabaseIntegrityTests(unittest.TestCase):
         self.assertIs(ticket.sla_policy, policy)
         self.assertEqual(ticket.response_due_at - ticket.created_at, 5 * MINUTE)
 
+    def test_policy_scope_generated_for_legacy_and_typed_terms(self):
+        review = self.review()
+        policies = [self.policy(self.local, complaint_type=kind)
+                    for kind in (None, "OPERATIONAL", "IMPROVEMENT")]
+        for scope, policy in enumerate(policies):
+            self.db.refresh(policy)
+            self.assertEqual(policy.policy_scope, scope)
+            terms = dict(severity="HIGH", complaint_type=policy.complaint_type,
+                         response_due_at=self.now + 5 * MINUTE, due_at=self.now + 30 * MINUTE)
+            ticket = self.ticket(review, sla_policy_id=policy.id, **terms)
+            self.db.refresh(ticket)
+            self.assertEqual(ticket.policy_scope, scope)
+            self.assertIs(ticket.sla_policy, policy)
+            for other in policies:
+                if other is not policy:
+                    with self.rejected(FK, "fk_complaints_sla_policy_id"):
+                        self.ticket(review, sla_policy_id=other.id, **terms)
+            with self.rejected(UNIQUE, "uq_policy_active"):
+                self.policy(self.local, complaint_type=policy.complaint_type)
+        for response, resolution in ((6, 1440), (5, 1439)):
+            with self.rejected(CHECK, "ck_sla_policies_critical_improvement"):
+                self.policy(self.local, severity="CRITICAL", complaint_type="IMPROVEMENT",
+                            response_time_minutes=response, resolution_time_minutes=resolution)
+        self.policy(self.local, severity="CRITICAL", complaint_type="IMPROVEMENT",
+                    resolution_time_minutes=1440)
+
+    def test_legacy_history_shapes_under_migrator(self):
+        # The application cannot insert version 1. Roll back this separate graph.
+        with Session(self.owner) as owner:
+            account = user(f"legacy-{uuid4()}@example.invalid")
+            owner.add(account)
+            owner.flush()
+            actor = m.HotelMembership(hotel_id=self.local.id, user_id=account.id,
+                                      role_id=self.role, joined_at=self.now)
+            owner.add(actor)
+            owner.flush()
+            review = m.Review(hotel_id=self.local.id, source_id=self.source, created_by=actor.id,
+                              original_text="Legacy", idempotency_key=uuid4())
+            owner.add(review)
+            owner.flush()
+            ticket = m.Complaint(hotel_id=self.local.id, review_id=review.id,
+                                 title="Legacy", description="Legacy fixture")
+            owner.add(ticket)
+            owner.flush()
+            fields = dict(hotel_id=self.local.id, complaint_id=ticket.id, changed_by=actor.id,
+                          event_type="STATUS", evidence_version=1)
+            for number, (previous, current) in enumerate((
+                (None, "OPEN"), ("OPEN", "IN_PROGRESS"), ("IN_PROGRESS", "RESOLVED"),
+                ("RESOLVED", "REOPENED"), ("REOPENED", "CANCELLED"),
+            ), 1):
+                owner.add(m.ComplaintHistory(**fields, event_number=number, previous_status=previous,
+                                             new_status=current, reason="Old" if number == 5 else None))
+            owner.flush()
+            with self.rejected(CHECK, "ck_complaint_history_transition", session=owner):
+                owner.add(m.ComplaintHistory(**fields, event_number=6, previous_status="CANCELLED",
+                                             new_status="OPEN", reason="New edge"))
+            with self.rejected(CHECK, "ck_complaint_history_version", session=owner):
+                owner.add(m.ComplaintHistory(**(fields | {"event_type": "CLASSIFIED"}),
+                                             event_number=6, reason="New event"))
+
+    def test_submission_decisions_and_history_insert_privileges(self):
+        review = self.review()
+        ticket = self.ticket(review)
+        for version in (1, 2):
+            with self.rejected(DENIED):
+                self.event(ticket, 1, new_status="OPEN", evidence_version=version)
+        initial = self.event(ticket, 1, new_status="OPEN")
+        self.db.refresh(initial)
+        self.assertEqual(initial.evidence_version, 2)
+        self.event(ticket, 2, previous_status="OPEN", new_status="IN_PROGRESS")
+        with self.rejected(CHECK, "ck_complaint_history_resolution_note"):
+            self.event(ticket, 3, previous_status="IN_PROGRESS", new_status="RESOLVED")
+        submit = dict(previous_status="IN_PROGRESS", new_status="PENDING_APPROVAL")
+        for solution in (None, "  "):
+            with self.rejected(CHECK, "ck_complaint_history_submission"):
+                self.event(ticket, 3, **submit, submitted_solution=solution)
+        proposal = self.event(ticket, 3, **submit, submitted_solution="Repaired")
+        other = self.ticket(review)
+        decision = dict(previous_status="PENDING_APPROVAL", new_status="RESOLVED",
+                        submission_event_id=proposal.id, resolution_note="Repaired", decision="APPROVE")
+        with self.rejected(FK, "fk_complaint_history_submission_event_id"):
+            self.event(other, 4, **decision)
+        for changes in ({"decision": None}, {"decision": "REJECT"}, {"submission_event_id": None}):
+            with self.rejected(CHECK, "ck_complaint_history_decision"):
+                self.event(ticket, 4, **(decision | changes))
+        approved = self.event(ticket, 4, **decision)
+        self.assertIs(approved.submission_event, proposal)
+        with self.rejected(UNIQUE, "uq_history_decision"):
+            self.event(ticket, 5, **decision)
+
+    def test_classification_scope_and_critical_evidence(self):
+        review = self.review()
+        ticket, other = self.ticket(review), self.ticket(review)
+        step = self.completed_step(review)
+        category = self.add(m.ComplaintCategory, hotel_id=self.local.id, department_id=self.dept.id,
+                            name="Electrical", code="POWER")
+        with self.rejected(CHECK, "ck_analysis_issues_category_department"):
+            self.issue(step, "bad", predicted_category_id=category.id)
+        sibling = self.department(self.local, "OTHER")
+        with self.rejected(FK, "fk_analysis_issues_predicted_category_id"):
+            self.issue(step, "bad", predicted_category_id=category.id, predicted_department_id=sibling.id)
+        issue = self.issue(step, "a", predicted_department_id=self.dept.id,
+                           predicted_category_id=category.id, predicted_type="IMPROVEMENT",
+                           disposition="MATCHED", decided_by=self.actor.id, decided_at=self.now,
+                           reason="Matched", complaint_id=ticket.id)
+        classified = dict(event_type="CLASSIFIED", reason="Confirmed", classification_issue_id=issue.id)
+        with self.rejected(FK, "fk_complaint_history_classification_issue_id"):
+            self.event(other, 2, **classified)
+        self.event(ticket, 2, **classified)
+        action = dict(event_type="ACTION_PLAN", reason="Temporary repair", interim_measure="Isolated")
+        with self.rejected(CHECK, "ck_complaint_history_action"):
+            self.event(ticket, 3, **action)
+        self.event(ticket, 3, **action, action_plan="Replace part")
+        deadline = dict(event_type="FINAL_DEADLINE", reason="Parts delivery")
+        with self.rejected(CHECK, "ck_complaint_history_deadline"):
+            self.event(ticket, 4, **deadline, final_due_at=self.now)
+        self.event(ticket, 4, **deadline, final_due_at=self.now + timedelta(days=2))
+
+    def test_mention_scope_retirement_and_recipient(self):
+        review = self.review()
+        ticket, other = self.ticket(review), self.ticket(review)
+        note = self.add(m.ComplaintComment, hotel_id=self.local.id, complaint_id=ticket.id,
+                        author_id=self.actor.id, content="Internal")
+        fields = dict(hotel_id=self.local.id, complaint_id=ticket.id, comment_id=note.id,
+                      mentioned_membership_id=self.actor.id, created_at=self.now)
+        with self.rejected(FK, "fk_complaint_mentions_comment_id"):
+            self.add(m.ComplaintMention, **(fields | {"complaint_id": other.id}))
+        with self.rejected(FK, "fk_complaint_mentions_mentioned_membership_id"):
+            self.add(m.ComplaintMention, **(fields | {"mentioned_membership_id": self.outsider.id}))
+        with self.rejected(CHECK, "ck_complaint_mentions_removal_time"):
+            self.add(m.ComplaintMention, **fields, removed_at=self.now - MINUTE)
+        mention = self.add(m.ComplaintMention, **fields)
+        with self.rejected(UNIQUE, "uq_mention_active"):
+            self.add(m.ComplaintMention, **fields)
+        # Two same-hotel identities isolate the recipient component of the composite FK.
+        self.actor.is_active = False
+        self.actor.deactivated_at = self.now
+        self.db.flush()
+        replacement = self.membership(self.dept)
+        notice = dict(hotel_id=self.local.id, complaint_id=ticket.id, kind="MENTION",
+                      mention_id=mention.id, created_at=self.now)
+        with self.rejected(FK, "fk_notifications_mention_id"):
+            self.add(m.Notification, **notice, recipient_membership_id=replacement.id)
+        notice["recipient_membership_id"] = self.actor.id
+        self.add(m.Notification, **notice)
+        with self.rejected(UNIQUE, "uq_notice_mention"):
+            self.add(m.Notification, **notice)
+        mention.removed_at = self.now
+        self.db.flush()
+        again = self.add(m.ComplaintMention, **fields)
+        self.add(m.Notification, **(notice | {"mention_id": again.id}))
+
+    def test_notification_sources_thresholds_and_read_time(self):
+        review = self.review()
+        ticket, other = self.ticket(review), self.ticket(review)
+        event = self.event(ticket, 1, new_status="OPEN")
+        fields = dict(hotel_id=self.local.id, complaint_id=ticket.id, created_at=self.now,
+                      recipient_membership_id=self.actor.id, history_event_id=event.id, kind="CRITICAL")
+        with self.rejected(FK, "fk_notifications_history_event_id"):
+            self.add(m.Notification, **(fields | {"complaint_id": other.id}))
+        with self.rejected(FK, "fk_notifications_recipient_membership_id"):
+            self.add(m.Notification, **(fields | {"recipient_membership_id": self.outsider.id}))
+        for changes in ({"kind": "INVALID"}, {"kind": "MENTION"}, {"history_event_id": None},
+                        {"mention_id": uuid4()}, {"threshold": 75}):
+            with self.rejected(CHECK, "ck_notifications_source_shape"):
+                self.add(m.Notification, **(fields | changes))
+        notice = self.add(m.Notification, **fields)
+        with self.rejected(UNIQUE, "uq_notice_event"):
+            self.add(m.Notification, **fields)
+        with self.rejected(CHECK, "ck_notifications_read_time"):
+            notice.read_at = self.now - MINUTE
+        notice.read_at = self.now
+        self.db.flush()
+        threshold = fields | dict(kind="THRESHOLD", clock="STAFF_RESOLUTION", threshold=75)
+        for changes in ({"clock": None}, {"clock": "OTHER"}, {"threshold": None},
+                        {"threshold": 50}, {"history_event_id": None}):
+            with self.rejected(CHECK, "ck_notifications_source_shape"):
+                self.add(m.Notification, **(threshold | changes))
+        for level in (75, 90, 100, 150):
+            item = threshold | {"threshold": level}
+            self.add(m.Notification, **item)
+            with self.rejected(UNIQUE, "uq_notice_threshold"):
+                self.add(m.Notification, **item)
+
     def test_independent_complaint_lifecycles_and_ordered_history(self):
         review = self.review()
         lamp = self.ticket(review, department_id=self.dept.id)
@@ -436,14 +600,14 @@ class DatabaseIntegrityTests(unittest.TestCase):
     def test_event_shapes_and_corrections(self):
         ticket = self.ticket(self.review())
         with self.rejected(CHECK, "ck_complaint_history_transition"):
-            self.event(ticket, 1, new_status="RESOLVED")
+            self.event(ticket, 1, new_status="RESOLVED", resolution_note="Invalid initial resolution")
         self.event(ticket, 1, new_status="OPEN")
         with self.rejected(UNIQUE, "uq_complaint_history_complaint_id_event_number"):
             self.event(ticket, 1, new_status="OPEN")
         with self.rejected(CHECK, "ck_complaint_history_transition"):
-            self.event(ticket, 2, previous_status="OPEN", new_status="RESOLVED")
+            self.event(ticket, 2, previous_status="OPEN", new_status="RESOLVED", resolution_note="Skipped")
         with self.rejected(CHECK, "ck_complaint_history_reason_required"):
-            self.event(ticket, 2, previous_status="OPEN", new_status="CANCELLED")
+            self.event(ticket, 2, previous_status="OPEN", new_status="CANCELLED", cancellation_code="OTHER")
         correction = dict(event_type="CORRECTION", reason="Correct title",
                           previous_values={"title": "Lamp"}, new_values={"title": "Light"})
         for check, change in (
@@ -454,7 +618,18 @@ class DatabaseIntegrityTests(unittest.TestCase):
             with self.subTest(change=change), self.rejected(CHECK, f"ck_complaint_history_{check}"):
                 self.event(ticket, 2, **(correction | change))
         self.event(ticket, 2, **correction)
-        self.event(ticket, 3, previous_status="OPEN", new_status="CANCELLED", reason="Duplicate")
+        cancel = dict(previous_status="OPEN", new_status="CANCELLED", reason="Duplicate")
+        for fields in ({}, {"cancellation_code": "DUPLICATE"},
+                       {"cancellation_code": "DUPLICATE", "duplicate_of_id": ticket.id},
+                       {"cancellation_code": "OTHER", "duplicate_of_id": ticket.id}):
+            with self.subTest(fields=fields), self.rejected(CHECK, "ck_complaint_history_cancellation"):
+                self.event(ticket, 3, **cancel, **fields)
+        original = self.ticket(self.review())
+        event = self.event(ticket, 3, **cancel, cancellation_code="DUPLICATE", duplicate_of_id=original.id)
+        self.assertIs(event.duplicate_of, original)
+        with self.rejected(CHECK, "ck_complaint_history_reason_required"):
+            self.event(ticket, 4, previous_status="CANCELLED", new_status="OPEN")
+        self.event(ticket, 4, previous_status="CANCELLED", new_status="OPEN", reason="Distinct report")
 
     def test_assignment_history_shared_key_and_both_scopes(self):
         ticket = self.ticket(self.review())

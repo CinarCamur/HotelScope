@@ -7,6 +7,7 @@ before dependents. Only assignment details inherit an ID through a relationship.
 from .analysis import AIFeedback, AnalysisIssue, AnalysisRun, AnalysisStep
 from .complaints import Complaint, ComplaintCategory, ComplaintComment, SLAPolicy
 from .history import ComplaintAssignmentHistory, ComplaintHistory
+from .notifications import ComplaintMention, Notification
 from .organization import Department, Hotel, HotelMembership, Role, User
 from .reviews import Review, ReviewSource
 
@@ -20,9 +21,11 @@ __all__ = [
     "ComplaintCategory",
     "ComplaintComment",
     "ComplaintHistory",
+    "ComplaintMention",
     "Department",
     "Hotel",
     "HotelMembership",
+    "Notification",
     "Review",
     "ReviewSource",
     "Role",

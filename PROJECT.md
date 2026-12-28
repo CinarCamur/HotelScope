@@ -7,7 +7,7 @@ HotelScope helps hotel staff turn guest reviews into actionable complaints. A ma
 1. A staff member enters a review manually and labels its source, such as Google, Booking.com or Tripadvisor. The source describes where the review came from. The demo has no live connection to those platforms.
 2. Save the original review before analysis. Keep the text available if analysis fails.
 3. Identify complaints and route clear cases using the [analysis policy](ARCHITECTURE.md#analysis-policy). One review can produce zero, one or several complaints.
-4. Show the original review, analysis status and each complaint with its department and severity. Keep unresolved cases visible for staff.
+4. Show hotel managers the original review, analysis status and linked complaints with department and severity. Keep unresolved work visible within each role's scope.
 
 ## Examples for acceptance tests
 
@@ -19,11 +19,11 @@ HotelScope helps hotel staff turn guest reviews into actionable complaints. A ma
 | “The sheets were dirty and the AC was broken.” | Escalate for separation into housekeeping and maintenance complaints, both linked to the same review. |
 | “It happened again.” | Avoid guessing a department. Preserve uncertainty if further analysis cannot resolve it. |
 
-These examples describe intended behavior. Department names are illustrative until the team agrees on a taxonomy.
+These examples describe intended behavior. The [demo taxonomy](docs/CATEGORIES.md) defines nine departments and 54 initial categories.
 
 ## Complaint management (confirmed scope)
 
-Staff can view and update the status of each complaint from Open through In Progress to Resolved. Track this status separately from the review's AI analysis status. Each complaint stays linked to its original review.
+Eligible employees work on individual complaints. HIGH and CRITICAL solutions need independent manager approval. Track this status separately from the review's AI analysis status. Each complaint stays linked to its original review.
 
 For example, if one review reports dirty sheets and a broken AC unit, housekeeping can resolve the sheets complaint while the AC complaint remains In Progress.
 
@@ -32,3 +32,21 @@ For example, if one review reports dirty sheets and a broken AC unit, housekeepi
 Group similar complaints, highlight recurring issues and add sentiment analysis and summaries for managers. Keep separate guest reports traceable when grouping them. Live platform integrations, multi-hotel administration and model training are outside the first demo. Use synthetic examples in the public repository.
 
 For the development workflow, see [AGENTS.md](AGENTS.md).
+
+## Milestone 3.1 approved outcomes
+
+The outcomes below define the intended workflows. The repository contains the [v1.2 baseline](docs/DATABASE.md#milestone-2-baseline), [v1.3 persistence](docs/DATABASE.md#v13-contract) and internal scoped reads. Each developer verifies their own installed revision using [Migrations](README.md#migrations). Intake and lifecycle commands remain planned.
+
+- Active staff and department managers can own and claim work in their department. Include both in workload. Hotel managers supervise without owning tickets. Staff must own work before starting or submitting it. A department manager who entered a review without complaints may retrieve only its ID and analysis status through the current creator membership.
+- Work may start unclassified. Before resolution or submission require department, severity and type. Category may be empty when none fits. An authorized manager must confirm or correct receptionist tickets, with manual triage always available. AI suggestions preserve their origin and cannot duplicate manual work.
+- HIGH and CRITICAL require a different authorized user to approve or reject. Freeze pending work except authorized reads, discussion, decision and reasoned withdrawal by the submitter. Rejection and withdrawal resume work. Before planned assignee deactivation settle the pending submission by rejection or withdrawal. Block disabled actors immediately and flag frozen work for manager review.
+- Only a hotel manager can reactivate a cancelled complaint, with a reason. Return it to OPEN without its former assignee, retain an active department, preserve severity, type and historical evidence. Distinguish this from reopening resolved work.
+- Count staff time only in OPEN, IN_PROGRESS and REOPENED from original creation. Preserve first response, consumed time and breaches across cycles. Exclude cancelled intervals before the first response from response time too. Report approval duration and total closure time separately.
+- Critical Improvement requires immediate manager alerts, a five-minute response and action within 24 hours. A timely permanent submission qualifies while pending. Rejection or withdrawal removes that credit unless other timely evidence qualifies. Interim mitigation needs a plan. The hotel manager must set an absolute deadline for approved permanent closure at interim action or for any unfinished case at 24 hours. Block approval if a required deadline is missing. Preserve late establishment and earlier breaches. Escalate missed actions. Keep outstanding obligations visible through reclassification, reopening and reactivation. Require a reasoned hotel-manager revision for any extension and report compliance separately.
+- Preserve historical data, IDs, policy terms, deadlines and replay identities. Use UNKNOWN for legacy stay status and leave undocumented types and locations null.
+
+## Milestone 3 plan
+
+The first service test follows a receptionist recording two problems in a single visit. Housekeeping takes the linen issue and Maintenance takes the AC issue. Each team can work independently. Reception can check its receipt without seeing internal notes. A manager can follow both tickets back to the same review.
+
+The first delivery covers service behavior with synthetic fixtures. Live AI, authentication, public routes and dashboards are later integration steps. The [workflow guide](docs/BUSINESS_LOGIC.md) defines the test cases and reporting requirements. See [permissions](docs/PERMISSIONS.md), [SLA targets](docs/SLA.md) and [notifications](docs/NOTIFICATIONS.md).

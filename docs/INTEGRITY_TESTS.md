@@ -1,8 +1,14 @@
 # Isolated database integrity tests
 
-[Database v1.2](DATABASE.md#acceptance-tests-for-implementation) defines the scenarios.
-The [integration suite](../backend/tests/test_database_integrity.py) uses the existing backend
-image definition and unittest. Run from the repository root with Docker Compose.
+Run from the repository root with Docker Compose. Choose **one** suite per fresh project.
+Repeat the whole shell block with a new ID for each of the other two suites.
+
+| Suite | Execution and expected coverage |
+| --- | --- |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 84 discoverable tests, including 31 [database](../backend/tests/test_database_integrity.py) and 16 [business access](../backend/tests/test_business_access.py) tests |
+| `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
+| `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
+
 Use [compose.integrity.yaml](../compose.integrity.yaml) on its own. It has a private
 network, no published ports, read-only source mounts and PostgreSQL 17 storage in tmpfs.
 Each run needs a new 32-character lowercase hex ID and three disposable passwords.
@@ -12,6 +18,8 @@ Each run needs a new 32-character lowercase hex ID and three disposable password
 Use a fresh shell. The commands generate test credentials in the process environment.
 
 ```powershell
+$suite = 'backend'  # Or 'safeguards' or 'history'
+if ($suite -notin 'backend', 'safeguards', 'history') { throw "Unknown suite" }
 $env:INTEGRITY_ID = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_ADMIN_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_APP_PASSWORD = [guid]::NewGuid().ToString('N')
@@ -23,8 +31,16 @@ try {
     if ($LASTEXITCODE) { throw "Invalid test configuration" }
     docker compose @compose build test
     if ($LASTEXITCODE) { throw "Test build failed" }
-    docker compose @compose run --rm -T test
-    if ($LASTEXITCODE) { throw "Backend suite failed" }
+    if ($suite -eq 'backend') {
+        docker compose @compose run --rm -T test
+    } else {
+        docker compose @compose run --rm -T provision
+        if ($LASTEXITCODE) { throw "Provisioning failed" }
+        $options = @('-e', "MIGRATION_TEST_ID=$env:INTEGRITY_ID")
+        if ($suite -eq 'safeguards') { $options += @('-e', 'INTEGRITY_ADMIN_PASSWORD') }
+        docker compose @compose run --rm --no-deps -T @options test python -m unittest -v "tests.migration_$suite"
+    }
+    if ($LASTEXITCODE) { throw "Test suite failed" }
 } finally {
     docker compose @compose down
     docker image rm "$project-runner"
@@ -37,6 +53,8 @@ try {
 ```sh
 (
     set -eu
+    suite=backend  # Or safeguards or history
+    case "$suite" in backend|safeguards|history) ;; *) exit 2 ;; esac
     export INTEGRITY_ID="$(openssl rand -hex 16)"
     export INTEGRITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
     export INTEGRITY_APP_PASSWORD="$(openssl rand -hex 24)"
@@ -48,20 +66,34 @@ try {
     trap 'integrity_compose down; docker image rm "$project-runner"' EXIT
     integrity_compose config --quiet
     integrity_compose build test
-    integrity_compose run --rm -T test
+    if [ "$suite" = backend ]; then
+        integrity_compose run --rm -T test
+    else
+        integrity_compose run --rm -T provision
+        set -- -e "MIGRATION_TEST_ID=$INTEGRITY_ID"
+        if [ "$suite" = safeguards ]; then
+            set -- "$@" -e INTEGRITY_ADMIN_PASSWORD
+        fi
+        integrity_compose run --rm --no-deps -T "$@" test python -m unittest -v "tests.migration_$suite"
+    fi
 )
 ```
 
 ### Execution and isolation
 
-Compose provisions the logins, runs Alembic upgrade and check as the migrator, then runs
-the full backend suite. The test container has no administrator password. Ordinary discovery
-without `INTEGRITY_ID` skips the new class. The existing health tests still use their configured
-database. Before fixture writes, both test engines check the dedicated host, generated database
+Ordinary `python -m unittest discover -s tests -v` from the backend working directory
+without `INTEGRITY_ID` skips 47 isolated tests. The five health tests use the configured
+database. The other 32 tests are offline, including in-memory upgrade and downgrade SQL
+generation. Neither opt-in migration module matches the discovery pattern.
+
+The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
+then runs discovery. The backend and history test containers receive no administrator
+password. Before fixture writes, the test engines check the dedicated host, generated database
 name, PostgreSQL version, server marker, owner and login. The migrator creates and removes
 the shared synthetic user and hotels, tests their protected fields and reads catalog metadata.
-Each operational test uses an application session that rolls back on close. Expected database
-errors use savepoints and assert SQLSTATE plus the relevant constraint or column.
+Database integrity tests roll back application writes on close. Business access tests
+commit synthetic fixtures, exercise independent async sessions and remove the fixtures.
+Expected database errors use savepoints and assert SQLSTATE plus the relevant constraint or column.
 
 The [schema assertions](../backend/tests/schema_contract.py) compare PostgreSQL definitions
 with model metadata and effective permissions with an independent allowlist. PostgreSQL
@@ -70,10 +102,29 @@ User reads through SELECT, primary key lookup and membership navigation each use
 identity map. The [mapper test](../backend/tests/test_models.py) runs configuration in a
 fresh Python process so earlier tests cannot hide mapper warnings.
 
+### Opt-in migration checks
+
+Both migration suites require matching `INTEGRITY_ID` and `MIGRATION_TEST_ID` and an empty
+disposable public schema. Run provision alone first. The `--no-deps` flag on the test run
+prevents the normal migration service from installing head first. Never reuse a project
+or run these modules against a development database.
+
+Only `safeguards` explicitly passes the disposable administrator password to the test
+runner. The administrator creates temporary privilege and trigger drift inside transactions
+that roll back. Migration guards run as the migrator. The suite compares visible definitions,
+grants and seeds across `a137d82f0c49 → b83c29e41f06 → a137d82f0c49 → b83c29e41f06`
+without relying on the migration's signatures or physical object identifiers.
+
+The history run commits 86 synthetic rows including the lookup seeds across all 17 parent
+tables. It injects a PostgreSQL error after enum conversion and compares the original
+catalog, privileges, revision and rows after rollback. It retries, compares every original
+column by primary key, checks backfills and Alembic drift, then verifies a populated
+downgrade leaves v1.3 intact. See [migration limitations](DATABASE.md#migration-and-compatibility).
+
 ### Acceptance scenario boundaries
 
-The following covers all 32 [acceptance scenarios](DATABASE.md#acceptance-tests-for-implementation).
-A database check verifies the indicated part only. Backend workflows remain deferred.
+The following preserves the original 32 [v1.2 acceptance scenarios](DATABASE.md#acceptance-tests-for-implementation).
+The current suite also covers scoped reads and the [v1.3 persistence delta](DATABASE.md#verification-boundary).
 
 | ID | Database or ORM coverage | Deferred work |
 | --- | --- | --- |

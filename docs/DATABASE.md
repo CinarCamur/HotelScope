@@ -1,5 +1,249 @@
 # HotelScope database design
 
+## v1.3 contract
+
+The [v1.3 migration](../backend/alembic/versions/b83c29e41f06_database_v13.py) and ORM models implement the persistence delta for the [approved product outcomes](../PROJECT.md#milestone-31-approved-outcomes). The repository head is `b83c29e41f06`, following `a137d82f0c49`. Use the [migration instructions](../README.md#migrations) to check an individual installation. Scoped reads are available internally. Workflow commands remain planned.
+
+Read this as an exact delta against the preserved [Milestone 2 baseline](#milestone-2-baseline). Inherit every unmentioned [column](#column-dictionary), type, key, check, index, default, seed, grant and backend guarantee. For v1.3 use the [workflow and transition graph](BUSINESS_LOGIC.md#complaint-lifecycle), [permissions](PERMISSIONS.md), [clocks](SLA.md), [notifications](NOTIFICATIONS.md) and [catalog](CATEGORIES.md) in place of conflicting baseline rules. “DB” denotes PostgreSQL enforcement. “Service” denotes application enforcement, including all actor authority and cross-row workflow semantics.
+
+### Target inventory
+
+| Objects | v1.2 | v1.3 | Delta |
+| --- | ---: | ---: | ---: |
+| Application tables | 17 | 19 | +2 |
+| Columns including stored generated columns | 201 | 241 | +40 |
+| Native enum types | 10 | 13 | +3 |
+| Primary keys | 17 | 19 | +2 |
+| Foreign keys | 57 | 70 | +13 |
+| Unique constraints | 23 | 27 | +4 |
+| Named CHECKs | 93 | 110 | +17 |
+| Total named constraints | 190 | 226 | +36 |
+| Explicit indexes, unique / other | 6 / 11 | 11 / 12 | +5 / +1 |
+
+Counts exclude Alembic metadata and indexes backing constraints. The migration and isolated tests verify the target inventory. Ten unchanged tables are users, roles, hotel_memberships, departments, review_sources, complaint_categories, complaint_assignment_history, analysis_runs, analysis_steps and ai_feedback. Four global roles and seven sources remain unchanged.
+
+### Relationship changes
+
+These panels extend the [baseline relationship map](#relationship-map). The scoped key list below is authoritative. Each added table also belongs to one hotel. Dashed links denote optional associations.
+
+```mermaid
+erDiagram
+    hotels ||--o{ sla_policies : versions
+    reviews ||--o{ complaints : contains
+    sla_policies |o..o{ complaints : assesses
+    complaint_categories |o..o{ analysis_issues : suggested
+    analysis_issues |o..o{ complaint_history : informs
+    complaints ||--o{ complaint_history : orders
+    complaints |o..o{ complaint_history : duplicate_original
+    departments |o..o{ complaint_history : requested_route
+    complaint_history |o..o| complaint_history : submission_decision
+    complaint_history ||--o| complaint_assignment_history : details
+    hotel_memberships |o..o{ complaint_history : acts
+```
+
+```mermaid
+erDiagram
+    hotels ||--o{ complaint_mentions : scopes
+    hotels ||--o{ notifications : scopes
+    complaints ||--o{ complaint_comments : discussion
+    complaint_comments ||--o{ complaint_mentions : names
+    hotel_memberships ||--o{ complaint_mentions : mentioned
+    hotel_memberships ||--o{ notifications : receives
+    complaints ||--o{ notifications : destination
+    complaint_history |o..o{ notifications : event_or_assessment
+    complaint_mentions |o..o| notifications : mention_alert
+```
+
+### Types and column dictionary delta
+
+**DB.** Preserve the [ten original definitions](#postgresql-enum-types) and their label order. Append labels in listed order. Register each native type once in SQLAlchemy metadata. Preserve uppercase codes. No additional analysis layer or severity.
+
+| Type | Change and ordered labels |
+| --- | --- |
+| complaint_status | Append PENDING_APPROVAL |
+| complaint_event_type | Append CLASSIFIED, ACTION_PLAN, FINAL_DEADLINE, TRANSFER_REQUEST |
+| stay_status | New CURRENT, PAST, UNKNOWN |
+| complaint_type | New OPERATIONAL, IMPROVEMENT |
+| cancellation_code | New DUPLICATE, INVALID, AI_MISCLASSIFICATION, GUEST_WITHDRAWN, OTHER |
+
+Append columns in listed order after existing physical columns. For each new table the dictionary lists every column in physical order. `!` means NOT NULL, `?` nullable. No default unless shown. UUID PKs on new tables use application UUID v4, no server default. Bind aware UTC instants after locks. Use existing timestamp guards. Text lengths count characters. No physical deletes or cascades.
+
+| Table (target width) | Column | PostgreSQL type | Presence and source |
+| --- | --- | --- | --- |
+| hotels (12) | working_language | varchar(35) | ? explicit supported language tag, en for demo fixtures |
+| reviews (17) | stay_status | stay_status | ! default UNKNOWN, immutable human intake |
+| complaints (30) | complaint_type | complaint_type | ? manager classification |
+| complaints | location | varchar(120) | ? immutable intake context |
+| complaints | manual_request_version | smallint | ? immutable, manual 1 or 2 only |
+| complaints | policy_scope | smallint | ! generated stored as defined below |
+| sla_policies (10) | complaint_type | complaint_type | ? immutable, null reserved for legacy terms |
+| sla_policies | policy_scope | smallint | ! generated stored as defined below |
+| analysis_issues (17) | predicted_category_id | uuid | ? immutable candidate |
+| analysis_issues | predicted_type | complaint_type | ? immutable candidate |
+| complaint_comments (10) | edited_at | timestamptz | ? last content edit |
+| complaint_history (24) | evidence_version | smallint | ! default 2, legacy 1 |
+| complaint_history | submitted_solution | text | ? pending proposal |
+| complaint_history | submission_event_id | uuid | ? decision source |
+| complaint_history | decision | varchar(8) | ? APPROVE, REJECT or WITHDRAW |
+| complaint_history | cancellation_code | cancellation_code | ? structured cancellation |
+| complaint_history | duplicate_of_id | uuid | ? original complaint |
+| complaint_history | interim_measure | text | ? interim intervention |
+| complaint_history | action_plan | text | ? permanent follow-up |
+| complaint_history | final_due_at | timestamptz | ? absolute approval target |
+| complaint_history | requested_department_id | uuid | ? advisory transfer |
+| complaint_history | classification_issue_id | uuid | ? linked prediction used at confirmation |
+| complaint_mentions (7) | id | uuid | ! PK |
+| complaint_mentions | hotel_id | uuid | ! |
+| complaint_mentions | complaint_id | uuid | ! |
+| complaint_mentions | comment_id | uuid | ! |
+| complaint_mentions | mentioned_membership_id | uuid | ! |
+| complaint_mentions | created_at | timestamptz | ! |
+| complaint_mentions | removed_at | timestamptz | ? set once by service |
+| notifications (11) | id | uuid | ! PK |
+| notifications | hotel_id | uuid | ! |
+| notifications | recipient_membership_id | uuid | ! |
+| notifications | complaint_id | uuid | ! |
+| notifications | kind | varchar(32) | ! constrained code |
+| notifications | history_event_id | uuid | ? event or assessment |
+| notifications | mention_id | uuid | ? mention source |
+| notifications | clock | varchar(16) | ? STAFF_RESOLUTION |
+| notifications | threshold | smallint | ? percentage |
+| notifications | created_at | timestamptz | ! |
+| notifications | read_at | timestamptz | ? first authorized read |
+
+Both policy_scope columns use the same stored expression `CASE WHEN complaint_type IS NULL THEN 0 WHEN complaint_type = 'OPERATIONAL' THEN 1 ELSE 2 END` cast to smallint. The only other allowed non-null label is IMPROVEMENT. Scope 0 is a compatibility key, never a business classification. Review this expression before expanding the enum. An ordinary nullable type in a MATCH SIMPLE FK would skip validation of a measured legacy complaint. The generated key enforces typed and legacy references with one FK. Do not supply generated values in writes.
+
+### Composite keys
+
+**DB.** H = hotel_id, C = complaint_id, D = department_id. Keep MATCH SIMPLE, RESTRICT on physical delete and NO ACTION on update. Use the existing naming convention, name checks with the suffixes below, and keep identifiers within 63 characters. New PKs are `(id)`. All target tuples below are ordered.
+
+- Replace sla_policies UNIQUE `(H, severity, id)` with `(H, policy_scope, severity, id)`. Replace complaints `(H, severity, sla_policy_id)` FK with `(H, policy_scope, severity, sla_policy_id)` to that tuple. Preserve the existing SLA presence and ordering check. When measured, severity is mandatory and scope is non-null, including legacy scope. The service forbids creating new measured null-type work.
+- Add UNIQUE `(H, C, id)` on complaint_history, complaint_comments and analysis_issues. The last target allows provenance only for a prediction linked to the same complaint. Add UNIQUE `(H, C, mentioned_membership_id, id)` on complaint_mentions.
+
+| Child | New FK tuple | Target |
+| --- | --- | --- |
+| analysis_issues | H, predicted_department_id, predicted_category_id | complaint_categories (H, D, id) |
+| complaint_history | H, C, submission_event_id | complaint_history (H, C, id) |
+| complaint_history | H, duplicate_of_id | complaints (H, id) |
+| complaint_history | H, requested_department_id | departments (H, id) |
+| complaint_history | H, C, classification_issue_id | analysis_issues (H, C, id) |
+| complaint_mentions | H | hotels (id) |
+| complaint_mentions | H, C, comment_id | complaint_comments (H, C, id) |
+| complaint_mentions | H, mentioned_membership_id | hotel_memberships (H, id) |
+| notifications | H | hotels (id) |
+| notifications | H, C | complaints (H, id) |
+| notifications | H, recipient_membership_id | hotel_memberships (H, id) |
+| notifications | H, C, history_event_id | complaint_history (H, C, id) |
+| notifications | H, C, recipient_membership_id, mention_id | complaint_mentions (H, C, mentioned_membership_id, id) |
+
+### Row integrity delta
+
+**DB.** Each named row is one added CHECK. Require explicit presence in all mandatory branches. Every conditional below must resolve to true or false even for SQL null. Use the [baseline nonblank test](#row-checks). Preserve independent department FKs alongside nullable category references.
+
+| Table | Suffix | Rule |
+| --- | --- | --- |
+| hotels | working_language_nonblank | Null or nonblank |
+| complaints | location_nonblank | Null or nonblank |
+| complaints | request_version | When created_by is null version must be null, otherwise present and in (1, 2). Keep existing creator/key/hash check |
+| sla_policies | critical_improvement | For IMPROVEMENT and CRITICAL require response_time_minutes = 5 and resolution_time_minutes = 1440. Legacy null type exempt |
+| analysis_issues | category_department | predicted_category_id requires predicted_department_id |
+| complaint_comments | edit_time | edited_at null or created_at ≤ edited_at ≤ updated_at |
+| complaint_mentions | removal_time | removed_at null or removed_at ≥ created_at |
+| notifications | read_time | read_at null or read_at ≥ created_at |
+| notifications | source_shape | Exactly one allowed [source shape](#notification-storage) |
+
+### History evidence
+
+**DB.** Retain unique ordering, actor exceptions, nonblank tests, JSON correction shape and the assignment detail key. Replace three existing complaint_history checks in place:
+
+1. `transition` keeps event 1 as null → OPEN STATUS only. For later STATUS require both statuses and exactly a [listed edge](BUSINESS_LOGIC.md#complaint-lifecycle). Version 1 uses the original seven edges. Version 2 adds IN_PROGRESS → PENDING_APPROVAL, PENDING_APPROVAL → RESOLVED or IN_PROGRESS and CANCELLED → OPEN. Other events require both statuses null. Rejection and withdrawal share an edge.
+2. `reason_required` retains existing reasons for all non-status events and cancellation. Version 2 additionally requires reason for reopening, reactivation, rejection and withdrawal.
+3. `resolution_note` keeps the field forbidden outside STATUS to RESOLVED. Version 2 requires it on every such resolution. Version 1 retains optional text. Keep the current complaints resolution snapshot check, including its legacy allowance. The service copies the accepted solution into both snapshot and resolving event.
+
+Add exactly eight complaint_history checks. In each row require listed evidence only on the indicated event and SQL null for those fields everywhere else. The distinction between a null status and a nonmatching transition must be explicit.
+
+| Suffix | Exact rule |
+| --- | --- |
+| version | evidence_version in (1, 2). Version 1 permits only original event types and nulls in every new optional field |
+| submission | STATUS entering PENDING_APPROVAL requires present nonblank submitted_solution |
+| decision | STATUS leaving PENDING_APPROVAL requires submission_event_id present and different from id, plus present decision APPROVE for RESOLVED, REJECT or WITHDRAW for IN_PROGRESS |
+| cancellation | Version 2 STATUS to CANCELLED requires cancellation_code. Require duplicate_of_id present and different from C exactly for DUPLICATE. All other rows forbid duplicate_of_id |
+| classification | classification_issue_id may be non-null only on CLASSIFIED. Manual confirmation permits null |
+| request | TRANSFER_REQUEST requires requested_department_id |
+| action | ACTION_PLAN requires both interim_measure and action_plan present and nonblank |
+| deadline | FINAL_DEADLINE requires final_due_at present and strictly later than this event's created_at |
+
+**Service.** Lock the complaint under its review, verify the last event number, assign consecutive numbers and use a common post-lock instant. Require exactly one assignment detail per assignment event. The transition CHECK cannot inspect prior rows, manager identity, classification, severity, current submission or content agreement. Pair the current undecided submission with one decision, record actor and time for each, compare stable user IDs, verify reason and copy approved text. Never lock append-only evidence using UPDATE privileges. Serialize via the complaint.
+
+CLASSIFIED records a manager's reasoned confirmation even when no field changes. Link to a same-ticket decided issue when used. Reconstruct confirmed values from current snapshot and ordered corrections and assignment details. Extend [correction keys](#complaint-changes) with `complaint_type` only. Reassessment includes both severity and type plus the entire old and new policy/deadline trio, even for nulls. Derive scope from type. Keep immutable location outside correction payloads. Use separate events for routing, clearing category, classification and deadline changes. Each FINAL_DEADLINE includes a reason. A required but missing deadline blocks approval even after the 24-hour boundary. Its predecessor in the sequence supplies the prior target. No change overwrites earlier evidence. Enforce [Critical Improvement rules](SLA.md#critical-improvement) even while the proposal itself is frozen.
+
+### Notification storage
+
+**DB.** `source_shape` permits exactly these branches:
+
+| kind | Required | Forbidden |
+| --- | --- | --- |
+| MENTION | mention_id | history_event_id, clock, threshold |
+| THRESHOLD | history_event_id, clock = STAFF_RESOLUTION, threshold in (75, 90, 100, 150), all present | mention_id |
+| ASSIGNED, ROUTED, TRANSFER_REQUESTED, SUBMITTED, APPROVED, REJECTED, WITHDRAWN, REOPENED, REACTIVATED, CRITICAL, IMPROVEMENT, FROZEN, ACTION_MISSED, DEADLINE_REQUIRED, FINAL_MISSED | history_event_id | mention_id, clock, threshold |
+
+**Service.** Verify source kind, assessment, membership eligibility, current note access, thresholds and [delivery identity](NOTIFICATIONS.md#delivery-identity). Only a recipient's first authorized read sets read_at. Only actual removal sets removed_at. Scope FKs and column privileges cannot enforce these end-user rules.
+
+### Index delta
+
+**DB.** Keep the other 16 [baseline indexes](#query-indexes), including the five other unique expression or partial indexes. Replace uq_policy_active and add the remaining six B-tree indexes below. All keys ascend unless marked DESC. Keep the existing due_at index for assessed targets. It cannot by itself identify overdue work after pauses.
+
+| Name | Table | Unique | Ordered keys | Predicate |
+| --- | --- | --- | --- | --- |
+| uq_policy_active | sla_policies | Yes | H, policy_scope, severity | is_active |
+| uq_history_decision | complaint_history | Yes | submission_event_id | submission_event_id IS NOT NULL |
+| uq_mention_active | complaint_mentions | Yes | comment_id, mentioned_membership_id | removed_at IS NULL |
+| uq_notice_event | notifications | Yes | H, recipient_membership_id, kind, history_event_id | kind NOT IN ('MENTION', 'THRESHOLD') |
+| uq_notice_mention | notifications | Yes | H, recipient_membership_id, mention_id | kind = 'MENTION' |
+| uq_notice_threshold | notifications | Yes | H, C, recipient_membership_id, history_event_id, clock, threshold | kind = 'THRESHOLD' |
+| ix_notice_inbox | notifications | No | H, recipient_membership_id, created_at DESC, id DESC | None |
+
+### Runtime access
+
+**DB.** Use the [shipped grant list](../backend/alembic/versions/a137d82f0c49_initial_schema.py#L1323-L1403) as the exact allowlist, with only these changes. Existing table SELECT and INSERT grants cover added columns except the explicit exception below. PostgreSQL computes stored generated fields. Explicitly omit them in writes. Revoke default access to new tables and types from PUBLIC and hotelscope_app before distributing the following privileges. Preserve existing type restrictions when replacing types.
+
+| Object | Change for hotelscope_app |
+| --- | --- |
+| hotels | Add UPDATE (working_language) |
+| complaints | Add UPDATE (complaint_type). No location, scope or fingerprint updates |
+| complaint_comments | Add UPDATE (edited_at) |
+| complaint_history | Keep SELECT. Replace table INSERT with column INSERT on every column except evidence_version. The runtime role cannot write version 1. No UPDATE |
+| complaint_mentions | SELECT, INSERT, UPDATE (removed_at) |
+| notifications | SELECT, INSERT, UPDATE (read_at) |
+
+No additional UPDATE for reviews, policies, predictions or other history. Keep user-column restrictions, immutable prediction fields and history append-only. Service writes manual version 2 for every new manual ticket and requires non-null type for every new policy. These are service restrictions on inserts, not additional DB checks against historical rows. Keep migration metadata private and the migrator as owner. No runtime DDL, DELETE, TRUNCATE, grant options, extra database login or provisioner changes.
+
+### Migration and compatibility
+
+**Upgrade.** Never edit `a137d82f0c49`. Require approval, backup and a paused writer window for a successor migration. Use synchronous Alembic in the provisioned public schema under the migrator with the same role guard as v1.2. Check current head, object owners, expected constraints, grants, dependent objects and data shapes first. Fail safely on unexpected dependencies. Test on disposable databases.
+
+1. Use transactional type replacement for the two extended enums on this small installation. Inventory and remove dependent checks and the complaints status default before conversion. Rename old types, create final named types with full ordered labels, convert complaints.status, complaint_history.previous_status, new_status and event_type via text, restore OPEN default, dependent checks and affected indexes, verify no dependencies and drop old types last. Do not add a label then use it before commit. Preserve all original labels exactly. Create the three new enums once. Never edit system catalogs.
+2. Append columns as listed, staging nullability where backfill requires it. Backfill existing reviews with UNKNOWN, existing history with evidence_version 1 and existing human complaints with manual_request_version 1. Set final history default 2. Keep automatic versions null. Leave existing locations, undocumented types, predicted fields, language configuration and unknown edit instants null. Configure language explicitly before generating issue text. Do not rewrite original review language, timestamps, hashes, IDs, history or human decisions. Preserve soft-deleted records and key reservations.
+3. Leave all v1.2 policies, active flags, severity and minute values intact with null complaint_type and generated scope 0. Preserve each complaint's policy ID and both absolute due times. Build the new policy unique target before switching the FK, then remove obsolete targets. Replace active uniqueness in the same transaction. Scope 0 may coexist with the eight typed combinations. Exclude scope 0 from new selection and new configuration. Do not automatically clone, retag or change legacy terms. A manager explicitly provisions typed policies for future work. Existing cases move only on reasoned reassessment. Legacy measured work remains measured under its original budget until then.
+4. Add new scoped targets before references. Ensure analysis_issues exists before adding classification provenance. Add complaint_mentions before notifications. Install checks, partial indexes, sequence protections and grants. Validate all constraints, comparison counts and historical values before commit. No mass synthesis of classifications, approval evidence, alerts or hotel-specific seeds. Use [versioned replay](BUSINESS_LOGIC.md#intake-and-replay) for existing requests.
+5. Register models with Base.metadata before loading Alembic metadata. Mirror physical append order, generated fields, native types, named constraints, scoped view-only joins and enum order. Compare fresh and populated upgrades. Verify Alembic check, independent grants, ORM mappings and actual PostgreSQL definitions, including generated expressions and sorting. Keep application migration separate from startup. A failed transaction leaves v1.2 intact.
+
+**Guarded downgrade.** Preflight under the same writer exclusion before any change. Support an exact reverse only for a compatible disposable installation. Conservatively refuse if any application data exists outside the four original roles and seven original sources, if seeds differ, if dependencies are unknown or if inspection is incomplete. This includes all new notifications, mentions, versioned requests, typed policies, history and statuses. Raise a clear error and leave the revision untouched. Never coerce PENDING_APPROVAL, delete evidence, discard one of two policies or silently lose a configured language. Use a forward repair or separately approved backup recovery for populated systems.
+
+On an eligible empty installation remove new referencing tables in reverse order, remove dependent FKs, checks, indexes and generated columns before their inputs, restore original unique targets before old FKs, recreate the two original enum definitions and convert all dependent columns with defaults and checks restored, drop only unused new types, and restore the exact original grants. Compare catalog and reinstall on disposable storage. Never call the destructive initial downgrade as part of this reversal.
+
+**Guard scope.** Use a dedicated provisioned PostgreSQL 17 database with the migrator as object owner and public as the current schema. The migration fixes the transaction search path to `public, pg_temp`. Both logins need effective CONNECT and neither may have database CREATE. The application may not have TEMPORARY. Provisioning revokes PUBLIC temporary access. Keep both logins outside role memberships in either direction. Ordinary foreign keys must have all four internal triggers enabled for application writes (origin or always).
+
+**Catalog compatibility.** The migration compares per-table signatures of PostgreSQL-rendered definitions. The [isolated suites](INTEGRITY_TESTS.md) were exercised on PostgreSQL 17.12. A different server build could render equivalent expressions differently. On a mismatch, reproduce the same revision on a clean disposable instance of the same version and compare the definitions using the migration's `DEFINITION_SQL` and preflight settings. Investigate the difference before retrying. Never replace expected signatures from an unverified installation.
+
+**Historical seed timestamps.** Downgrade checks fixed identities, lookup values, finite uniform creation instants within each seed group, matching source timestamps and role creation no later than source creation. A coordinated change that preserves those relationships cannot be distinguished from the original instants without a trusted historical baseline. The isolated tests compare actual before and after values captured within the same run.
+
+### Verification boundary
+
+Keep the original [32 acceptance scenarios](#acceptance-tests-for-implementation) with v1.3 supersessions for eligibility, pending workflow, cancellation, reassessment and grants. Retain the [isolated fixture safeguards](INTEGRITY_TESTS.md#execution-and-isolation). Extend inventory assertions for the new tables, changed nullability, generated attributes, enum order, index sorting, column-level history INSERT and scoped provenance. Track [service and migration acceptance cases](BUSINESS_LOGIC.md#acceptance-scenarios). The isolated suites cover schema and migration behavior. Remaining service scenarios are planned. The baseline below remains a record of v1.2.
+
+## Milestone 2 baseline
+
 **Milestone 2 · v1.2 · Approved schema contract**
 
 PostgreSQL 17 · SQLAlchemy 2 · Alembic · 17 application tables
