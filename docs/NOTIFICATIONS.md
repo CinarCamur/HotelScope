@@ -4,6 +4,8 @@ Proposed v1.3 delivery contract for [approved outcomes](../PROJECT.md#milestone-
 
 ## Recipients and timing
 
+Milestones 3.4 and 3.5 implement ROUTED, TRANSFER_REQUESTED, CRITICAL, IMPROVEMENT and ASSIGNED. Send to all eligible managers in each listed manager set. ASSIGNED goes only to the new owner, including self-claims. Clearing ownership sends no ASSIGNED notice. When the set is empty, log a diagnostic without guest content and preserve the work without adding a fallback recipient. Other delivery rules remain planned.
+
 Resolve recipients from active memberships under the hotel lock. Apply [current authorization](PERMISSIONS.md#information-boundaries) before inserting, listing, previewing, counting, linking or marking read. Deduplicate overlapping recipient sets. The proposed fallback is all eligible department managers, then all eligible hotel managers. Never send sensitive material to an ineligible fallback.
 
 | Kind | Source and eligible recipients |

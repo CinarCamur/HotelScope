@@ -1,5 +1,7 @@
 """Scoped reads only. Eligibility is a snapshot, never authority for a later write."""
 
+from uuid import UUID
+
 from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +44,26 @@ class AccessService:
         async with sessions.begin() as session:
             actor = await resolve_actor(session, self._identity, request.hotel_id)
             result = await _receipt(session, actor, request)
+        return result
+
+    async def review_complaint_ids(self, data: dict) -> tuple[UUID, ...]:
+        """Visible list to confirm before adding a new manual complaint."""
+        request = ReviewLookup.parse(data)
+        async with sessions.begin() as session:
+            actor = await resolve_actor(session, self._identity, request.hotel_id)
+            if not actor.can_add_complaint():
+                raise AccessDenied()
+            rows = (await session.scalars(
+                select(Complaint.id).select_from(Review)
+                .outerjoin(Complaint, and_(
+                    Complaint.hotel_id == Review.hotel_id, Complaint.review_id == Review.id,
+                    Complaint.deleted_at.is_(None),
+                ))
+                .where(*_live_review(actor, request)).order_by(Complaint.id)
+            )).all()
+            if not rows:
+                raise NotFound()
+            result = tuple(key for key in rows if key is not None)
         return result
 
     async def complaint_access(self, data: dict) -> ComplaintAccess:
@@ -107,21 +129,27 @@ async def _receipt(
     )
 
 
+def visible_complaint(actor: Actor):
+    """Use with Complaint joined to its scoped Review, before filtering or locking."""
+    conditions = [
+        Complaint.hotel_id == actor.hotel_id, Review.hotel_id == actor.hotel_id,
+        Complaint.deleted_at.is_(None), Review.deleted_at.is_(None),
+    ]
+    if actor.role in (RoleCode.STAFF, RoleCode.DEPARTMENT_MANAGER):
+        conditions.append(Complaint.department_id == actor.department_id)
+    elif actor.role != RoleCode.HOTEL_MANAGER:
+        raise AccessDenied()
+    return conditions
+
+
 async def _complaint_scope(
     session: AsyncSession, actor: Actor, request: ComplaintLookup,
 ) -> ComplaintScope:
     query = (
         select(Complaint.department_id, Complaint.assigned_to, Complaint.status)
         .join(Complaint.review)
-        .where(
-            Complaint.hotel_id == actor.hotel_id, Complaint.id == request.complaint_id,
-            Complaint.deleted_at.is_(None), Review.deleted_at.is_(None),
-        )
+        .where(*visible_complaint(actor), Complaint.id == request.complaint_id)
     )
-    if actor.role in (RoleCode.STAFF, RoleCode.DEPARTMENT_MANAGER):
-        query = query.where(Complaint.department_id == actor.department_id)
-    elif actor.role != RoleCode.HOTEL_MANAGER:
-        raise AccessDenied()
     row = (await session.execute(query)).one_or_none()
     if row is None:
         raise NotFound()

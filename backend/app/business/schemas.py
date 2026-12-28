@@ -1,13 +1,22 @@
-"""Lookup inputs and explicit projections for the baseline read operations."""
+"""Shared input validation, scoped lookups and explicit read projections."""
 
-from typing import Self
+from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, UUID4, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, UUID4, ValidationError
 
 from app.models.enums import AnalysisStatus, ComplaintStatus
 
 from .errors import InvalidInput
+
+
+def nonblank(value: str) -> str:
+    if not value.strip() or "\x00" in value:
+        raise ValueError("Invalid text")
+    return value
+
+
+Text = Annotated[str, AfterValidator(nonblank)]
 
 
 class Lookup(BaseModel):

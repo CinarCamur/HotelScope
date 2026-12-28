@@ -7,6 +7,9 @@ from uuid import UUID
 from app.models.enums import ComplaintStatus
 
 
+ACTIONABLE = (ComplaintStatus.OPEN, ComplaintStatus.IN_PROGRESS, ComplaintStatus.REOPENED)
+
+
 class RoleCode(StrEnum):
     HOTEL_MANAGER = "HOTEL_MANAGER"
     DEPARTMENT_MANAGER = "DEPARTMENT_MANAGER"
@@ -28,6 +31,9 @@ class Actor:
         return self.role in (RoleCode.HOTEL_MANAGER, RoleCode.RECEPTIONIST)
 
     def can_read_original(self) -> bool:
+        return self.role == RoleCode.HOTEL_MANAGER
+
+    def can_add_complaint(self) -> bool:
         return self.role == RoleCode.HOTEL_MANAGER
 
     def eligible_assignee(self, hotel_id: UUID, department_id: UUID | None) -> bool:
@@ -56,9 +62,7 @@ class ComplaintScope:
     def can_claim(self, actor: Actor) -> bool:
         return (
             self.assigned_to is None
-            and self.status in (
-                ComplaintStatus.OPEN, ComplaintStatus.IN_PROGRESS, ComplaintStatus.REOPENED,
-            )
+            and self.status in ACTIONABLE
             and actor.eligible_assignee(self.hotel_id, self.department_id)
         )
 

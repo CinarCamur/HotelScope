@@ -1,6 +1,6 @@
 # Milestone 3 business logic
 
-[Product decisions](../PROJECT.md#milestone-31-approved-outcomes) are approved. The [schema](DATABASE.md#v13-contract) and scoped read foundation are implemented in the repository. The remaining workflows, alert defaults and roadmap describe planned behavior. Keep the [approved architecture](../ARCHITECTURE.md#analysis-policy), [authorization boundaries](PERMISSIONS.md) and all compatible v1.2 guarantees.
+[Product decisions](../PROJECT.md#milestone-31-approved-outcomes) are approved. The [schema](DATABASE.md#v13-contract) and internal read, intake and complaint work services are implemented. The remaining workflows, alert defaults and roadmap describe planned behavior. Keep the [approved architecture](../ARCHITECTURE.md#analysis-policy), [authorization boundaries](PERMISSIONS.md) and all compatible v1.2 guarantees.
 
 ## First executable scenario
 
@@ -11,12 +11,29 @@
 
 ## Intake and replay
 
+[Internal service](../backend/app/business/intake.py) operations use a trusted identity and [validated inputs](../backend/app/business/intake_requests.py). `submit_review` takes a hotel ID, source ID, original text, idempotency key, optional metadata and zero or more complaints. Use the IN_PERSON source ID for a visit. A review remains PENDING until a separate analysis operation acts on it.
+
+For a later ticket, a hotel manager uses `AccessService.review_complaint_ids` to obtain the live list and passes it as `expected_complaint_ids` alongside the hotel ID, review ID and one `complaint` to `add_complaint`. Check matching replay before enforcing the list under the review lock. Refresh and review a changed list before a new creation. The list is a concurrency guard outside the fingerprint.
+
+When a hotel manager supplies severity and type, snapshot an active matching [typed policy](SLA.md#policy-snapshots) at creation. Otherwise leave the policy and deadlines null. Later reassessment follows the [classification rules](#complaint-work-and-queues).
+
 Inherit [v1.2 atomic intake and replay](DATABASE.md#review-intake-and-replay), including standalone keys, external-ID reservations, whole-batch rollback, fresh authorized lookup after unique races and guarded reconciliation. Keep human UUID v4 keys across retries. Reject duplicate keys within a payload. Preserve original text verbatim, compare UTC instants and exact rating pairs, and reject invalid precision before storage.
 
 - Compare stay_status as an immutable review input. Omission normalizes to UNKNOWN. Accept it only from authorized human entry. For legacy reviews reject a replay claiming CURRENT or PAST. Do not derive type from stay status. Location is optional per issue, bounded to 120 characters, trimmed and nonblank if present. Do not add guest profiles.
 - New manual tickets use immutable version 2. Retain the [version 1 encoding](DATABASE.md#review-intake-and-replay) including UTF-8, canonical UUIDs, explicit nulls and fixed array order. Version 2 hashes this ordered array with the same serializer and SHA-256: `[2, hotel_id, persisted_review_id, creator_membership_id, is_intake, title, description, initial_department_id, initial_category_id, initial_severity, originating_prediction_id, initial_location, initial_complaint_type]`. Only accepted inputs participate. Reception cannot supply classification overrides. Automatic creation has no creator, manual version, key or hash.
 - On retry select the stored version for each original item. For version 1 require absent/null location and type inputs, then use the exact old payload. Do not accept a caller-selected version or fallback across versions after mismatch. Never reconstruct from mutable operational fields. Unknown versions fail closed. Include deleted intake items when comparing the exact unordered key and digest set, then apply the reserved-target conflict rule. Exclude later tickets. Never revalidate retired initial routes as new selections on matching replay.
 - Assemble the authorized receipt inside the transaction and return only after commit. Replays do not append, reset clocks, dispatch analysis or regenerate notices. Commit the full intake before any worker can claim it. Preserve the review through later failed analysis.
+
+## Complaint work and queues
+
+Milestone 3.5 provides [internal commands](../backend/app/business/work.py) and [scoped queries](../backend/app/business/queues.py). All commands require hotel and complaint IDs, the current `expected_event_number` and a nonblank reason. Supply the version from a fresh queue or detail read. Only OPEN, IN_PROGRESS and REOPENED allow these writes. Commands return the complaint ID and final event number after commit. A stale version requires a new authorized read. There is no automatic replay of operational changes.
+
+- `classify` patches severity, complaint type and category. Omission preserves the field. Explicit null clears it. Set `confirm` to record manager confirmation of a complete classification, optionally referencing a visible, decided `classification_issue_id`. The caller supplies accepted values. A suggestion never overwrites them. Changes of severity or type reassess automatically. Set `reassess` for an explicit policy refresh. Category-only changes preserve targets.
+- `route` selects a different active department. A hotel manager can also route within `classify`. A department manager transferring out cannot classify for the destination. Transfers remove the prior owner and incompatible category. `request_transfer` records a proposed destination without granting access or moving work.
+- `claim` assigns the current eligible membership. Managers use `assign` with an eligible `assigned_to` membership ID or explicit null for unassignment. Ownership changes leave confirmation and first response intact.
+- `queue` includes visible actionable and pending complaints, oldest first by creation instant then UUID. Use optional `department_id`, `assignment` (all, mine or unassigned), `limit` (1–100, default 25) and the previous page's `next_cursor` as `after`. Unassigned means no owner, including unrouted work for hotel managers. Each page reflects current visibility. `detail` returns the [role-specific projection](PERMISSIONS.md#information-boundaries). The confirmation flag uses the latest classification or actual department, category, severity or type change.
+
+The [SLA snapshots](SLA.md#policy-snapshots) preserve old and new terms for later breach calculations. Fixed Critical Improvement response and action targets remain visible after reclassification. Interval scoring, threshold alerts, new-owner catch-up and escalation remain planned. No lifecycle transition or AI dispatch occurs in these commands.
 
 ## Classification and analysis
 
@@ -101,7 +118,7 @@ Use present visibility throughout. Do not claim a historical snapshot of past de
 
 ## Acceptance scenarios
 
-V13-01 through V13-03 and part of V13-07 have [automated coverage](INTEGRITY_TESTS.md). The typed demo setup and remaining workflow cases are planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
+V13-01 through V13-03, V13-05, V13-06 and the current access, classification and assignment portions of V13-07 through V13-09 have [automated coverage](INTEGRITY_TESTS.md). The typed demo setup and remaining workflow cases are planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
 
 | ID | Exercise and expected result |
 | --- | --- |
@@ -132,8 +149,8 @@ Each slice ends with its own focused checks. Public APIs, live model calls and d
 | 3.1 | Documentation and technical review only. Obtain separate implementation and schema approval |
 | 3.2 | Session boundaries, scoped reads and synthetic actor/eligibility fixtures on the baseline. V13-07 subset |
 | 3.3 | Persistence delta and downgrade safeguards implemented. Typed demo setup (V13-04) remains planned |
-| 3.4 | Shared event and notification writer, atomic intake, v1/v2 replay and receipts. V13-05 and 06 |
-| 3.5 | Classification, initial policy selection, queues, claim races and transfers. V13-07 through 09 |
+| 3.4 | Shared event and intake notification writers, atomic intake, creation snapshots, v1/v2 replay and receipts implemented. V13-05 and 06 |
+| 3.5 | Classification, reassessment, queues, claims, assignments and transfers implemented. Lifecycle portions of V13-07 through 09 remain planned |
 | 3.6 | State machine, approval decisions, duplication, deactivation and reactivation. V13-10 through 12 |
 | 3.7 | Full interval calculations, Critical Improvement obligations, escalation and deadline revisions. V13-13 and 14 |
 | 3.8 | Discussion, mentions, inbox, periodic evaluation and access regressions. V13-15 |
@@ -193,7 +210,7 @@ Numbering follows the independent review. **Approved** means a product decision 
 | D-44 | Design | Exact completion on time, unfinished exhaustion warning at equality |
 | D-45 | Approved | Preserve past breaches across revisions and cycles |
 | D-46 | Design | Membership-specific recipient |
-| D-47 | Confirm | Notify all eligible responsible managers |
+| D-47 | Approved through 3.5 | Notify all eligible managers listed for each implemented event. Confirm remaining workflows separately |
 | D-48 | Confirm | Missing employee routes to department then hotel managers |
 | D-49 | Confirm | Highest reached level per eligible recipient per scan |
 | D-50 | Design | New assessment identity with immediate reevaluation |
@@ -223,5 +240,5 @@ No outstanding item requires choosing a different schema in this proposal. Keep 
 
 - D-39 scoring detail: confirm the first applicable terms for scoring a response completed before measurement became possible. Excluding pre-response cancellation gaps is approved.
 - D-66 and D-69 remain later calibration and governance tasks. They do not block synthetic service fixtures.
-- D-47 through D-49 and D-52: confirm manager fan-out, missing-owner escalation, catch-up and new-owner warnings. Never relax eligibility or the immediate critical alert requirement.
+- D-47 through D-49 and D-52: confirm manager fan-out for later workflows, missing-owner escalation, catch-up and new-owner warnings. Never relax eligibility or the immediate critical alert requirement.
 - D-60 through D-63: confirm reporting cohorts, attribution and denominators before dashboard publication.

@@ -33,7 +33,7 @@ def service(member):
 
 
 @unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
-class BusinessAccessTests(unittest.IsolatedAsyncioTestCase):
+class BusinessFixture(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         check_url(business_engine.url, "hotelscope_app")
@@ -77,7 +77,11 @@ class BusinessAccessTests(unittest.IsolatedAsyncioTestCase):
         ids = (self.local.id, self.foreign.id)
         self.db.rollback()
         with self.owner.begin() as conn:
-            for model in (m.Complaint, m.Review, m.HotelMembership, m.Department):
+            for model in (
+                m.Notification, m.ComplaintAssignmentHistory, m.ComplaintHistory,
+                m.AnalysisIssue, m.AnalysisStep, m.AnalysisRun, m.Complaint,
+                m.Review, m.SLAPolicy, m.ComplaintCategory, m.HotelMembership, m.Department,
+            ):
                 conn.execute(sa.delete(model).where(model.hotel_id.in_(ids)))
             conn.execute(sa.delete(m.Hotel).where(m.Hotel.id.in_(ids)))
             conn.execute(sa.delete(m.User).where(m.User.id.in_(self.users)))
@@ -119,6 +123,8 @@ class BusinessAccessTests(unittest.IsolatedAsyncioTestCase):
         member.deactivated_at = self.now
         self.db.flush()
 
+
+class BusinessAccessTests(BusinessFixture):
     async def test_identity_is_required_and_payload_cannot_override_it(self):
         for invalid in (None, str(self.manager.user_id), UUID(int=0), uuid4(), self.manager.id):
             with self.subTest(identity=invalid), self.assertRaises(AccessDenied):

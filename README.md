@@ -1,6 +1,6 @@
 # HotelScope
 
-HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.3](docs/DATABASE.md) and internal hotel-scoped read services. Intake, authentication and analysis services are still planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
+HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.3](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). Authentication and analysis services are still planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
 
 ## Prerequisites
 
@@ -84,7 +84,7 @@ docker compose exec backend pip check
 
 The frontend tests use Node's built-in test runner. Backend tests need the local database and include a deliberately slow query that PostgreSQL cancels. The probe allows 0.5 seconds for pool checkout, 2 seconds to connect, 1 second per statement and 4 seconds overall. Docker's HTTP client waits 5 seconds. The browser deadline is 6 seconds.
 
-Ordinary backend discovery runs health and offline tests and skips the two isolated database classes. Follow [Isolated database integrity tests](docs/INTEGRITY_TESTS.md) for the full suite and separate opt-in migration regressions. Run that Compose file separately from the development stack.
+Ordinary backend discovery runs health and offline tests and skips the isolated database classes. Follow [Isolated database integrity tests](docs/INTEGRITY_TESTS.md) for the full suite and separate opt-in migration regressions. Run that Compose file separately from the development stack.
 
 ### Migrations
 

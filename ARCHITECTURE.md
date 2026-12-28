@@ -61,7 +61,7 @@ Reference: [OpenAI Decisions API guide](https://developers.openai.com/api/docs/g
 
 ## Milestone 3 service design
 
-The [product decisions](PROJECT.md#milestone-31-approved-outcomes) govern the [v1.3 contract](docs/DATABASE.md#v13-contract). The repository includes the successor migration, ORM models, business sessions, actor resolution and scoped read projections. The write workflows below remain planned.
+The [product decisions](PROJECT.md#milestone-31-approved-outcomes) govern the [v1.3 contract](docs/DATABASE.md#v13-contract). The repository includes the successor migration, ORM models, business sessions, actor resolution, scoped read projections and transactional [intake](docs/BUSINESS_LOGIC.md#intake-and-replay) and [complaint work](docs/BUSINESS_LOGIC.md#complaint-work-and-queues) services. Lifecycle and analysis workflows remain planned.
 
 Use operation-specific Pydantic inputs with unexpected fields forbidden and SQLAlchemy 2 AsyncSession directly in services. Avoid a generic repository or CRUD layer. Extract repeated complex queries when needed. A public service operation owns one transaction. Nested operations share its session, flush for generated identifiers and leave the commit to the caller. Return a receipt only after commit. A failed history or required notification write rolls back the operation.
 

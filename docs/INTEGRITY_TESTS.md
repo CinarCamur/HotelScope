@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 84 discoverable tests, including 31 [database](../backend/tests/test_database_integrity.py) and 16 [business access](../backend/tests/test_business_access.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 133 discoverable tests, including 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 21 [intake](../backend/tests/test_intake.py), 19 [complaint work](../backend/tests/test_work.py), four [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -82,8 +82,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 47 isolated tests. The five health tests use the configured
-database. The other 32 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 87 isolated tests. The five health tests use the configured
+database. The other 41 tests are offline, including in-memory upgrade and downgrade SQL
 generation. Neither opt-in migration module matches the discovery pattern.
 
 The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
@@ -91,7 +91,7 @@ then runs discovery. The backend and history test containers receive no administ
 password. Before fixture writes, the test engines check the dedicated host, generated database
 name, PostgreSQL version, server marker, owner and login. The migrator creates and removes
 the shared synthetic user and hotels, tests their protected fields and reads catalog metadata.
-Database integrity tests roll back application writes on close. Business access tests
+Database integrity tests roll back application writes on close. Business access, intake and complaint work tests
 commit synthetic fixtures, exercise independent async sessions and remove the fixtures.
 Expected database errors use savepoints and assert SQLSTATE plus the relevant constraint or column.
 
@@ -124,19 +124,19 @@ downgrade leaves v1.3 intact. See [migration limitations](DATABASE.md#migration-
 ### Acceptance scenario boundaries
 
 The following preserves the original 32 [v1.2 acceptance scenarios](DATABASE.md#acceptance-tests-for-implementation).
-The current suite also covers scoped reads and the [v1.3 persistence delta](DATABASE.md#verification-boundary).
+The current suite also covers scoped reads, manual intake, replay, classification, reassessment, queues, assignment races and the [v1.3 persistence delta](DATABASE.md#verification-boundary).
 
 | ID | Database or ORM coverage | Deferred work |
 | --- | --- | --- |
-| D1 | Required intake fields, nonblank text, rating pairs and bounds | Input validation before persistence |
+| D1 | Required intake fields, nonblank text, rating pairs and bounds | Intake input validation covered by offline tests |
 | D2 | Case-insensitive uniqueness, whitespace, country format, extended tag storage, bulk timestamps | Real country, timezone and language validation, normalization |
 | D3 | Cross-hotel department, membership, author, deletion, policy, reviewer and assignment FKs | Active status and authority |
-| D4 | Assignment and SLA bundles, department/category scope, severity and deadlines | Eligibility and policy selection |
+| D4 | Assignment and SLA bundles, department/category scope, severity and deadlines | Eligibility and typed selection tested. Full interval scoring remains planned |
 | D5 | Active membership and policy replacement, closure time, unique origins, keys and sequence numbers, multiple matches | Replacement and decision protocols |
 | D6 | Review and step scope, disposition and feedback shapes, pending predictions | Semantic consistency of predictions and feedback |
 | D7 | Active steps, layers, terminal fields, confidence, counts and JSON shape | Dispatch order and versioned payload validation |
 | D8 | Event transitions, corrections, shared assignment key and old/new scope | Continuous timeline and agreement with snapshots |
-| D9 | Creator/key/digest bundle, digest size, intake flag, unique and nullable keys | Hash construction and replay equivalence |
+| D9 | Creator/key/digest bundle, digest size, intake flag, unique and nullable keys | Manual hashes and replay covered. Prediction acceptance remains planned |
 | D10 | Ten timestamp pairs, seed and bulk inserts, forward bulk updates, event time, deadline base, guarded clock regression and rejected backdating | Lock waits and service timing |
 | V1 | Effective table and column grants, restricted user loads, row locks, DDL, metadata, append-only history, deletion, migration and check | Endpoint authorization |
 | V2 | Fresh mapper configuration, persisted relationship changes, catalog definitions and Alembic comparison | Milestone 1 upgrade and downgrade/reinstall remain separate isolated migration checks |
@@ -145,10 +145,10 @@ The current suite also covers scoped reads and the [v1.3 persistence delta](DATA
 | --- | --- |
 | A1–A3 | Review interpretation, two-layer routing, thresholds and safe failure handling |
 | A4–A6 | Reanalysis, matching, manual decisions and comparison with prior work |
-| C1–C3 | Concurrent replay, worker claims, expiry, retry and reconciliation races |
-| C4–C5 | Transfer and status races, event continuity and repair on reopening |
-| C6 | The suite rolls back a failed second history and reuses both keys. Service-level atomic submission, commit and worker visibility remain deferred. |
-| C7–C9 | Receipt replay, changed payloads and concurrent manual creation or acceptance |
+| C1–C3 | Worker claims, expiry, retry and reconciliation races |
+| C4–C5 | Assignment versus transfer tested. Status races and repair on reopening remain planned |
+| C6 | Tests verify service rollback on second history, notice and commit failures, retry and isolation from independent readers. Worker dispatch remains deferred. |
+| C7–C9 | Manual replay and concurrent creation covered. Prediction acceptance remains planned |
 | S1–S2 | Authorization, redaction, visibility, suspension and restoration |
-| S3 | SLA reassessment, historical targets and reporting |
+| S3 | Reassessment and target evidence tested. Interval scoring and reporting remain planned |
 | S4–S5 | Role eligibility, note visibility and receptionist permissions |
