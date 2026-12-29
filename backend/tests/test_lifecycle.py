@@ -25,7 +25,7 @@ def service(member, cls=LifecycleService):
     return cls(SyntheticIdentity(member.user_id))
 
 
-class LifecycleTests(BusinessFixture):
+class LifecycleFixture(BusinessFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.other_lead = self.member("DEPARTMENT_MANAGER", self.other)
@@ -83,6 +83,16 @@ class LifecycleTests(BusinessFixture):
         await self.employee.submit(self.request(solution="Repair"))
         return self.decision()
 
+    async def wait_for_blocked(self, blocker):
+        # pg_stat_activity can cache the connection list across polling statements.
+        while not self.db.scalar(sa.text(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
+            "AND :pid = ANY(pg_blocking_pids(pid)))"
+        ), dict(pid=blocker)):
+            await asyncio.sleep(0.01)
+
+
+class LifecycleTests(LifecycleFixture):
     async def test_unclassified_start_staff_ownership_confirmation_and_direct_cycles(self):
         with self.assertRaises(AccessDenied):
             await self.employee.start(self.request())
@@ -422,14 +432,6 @@ class LifecycleTests(BusinessFixture):
         self.assertIsNone(self.current(key).department_id)
         with self.assertRaises(Conflict):
             await self.admin.retire_department(self.site | dict(department_id=self.other.id))
-
-    async def wait_for_blocked(self, blocker):
-        # pg_stat_activity can cache the connection list across polling statements.
-        while not self.db.scalar(sa.text(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted "
-            "AND :pid = ANY(pg_blocking_pids(pid)))"
-        ), dict(pid=blocker)):
-            await asyncio.sleep(0.01)
 
     async def test_waiting_approver_loses_membership(self):
         request = await self.pending()

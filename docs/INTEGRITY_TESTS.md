@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 207 discoverable tests, including 13 [clock](../backend/tests/test_sla.py), 19 [SLA service](../backend/tests/test_sla_services.py), 26 [lifecycle integration](../backend/tests/test_lifecycle.py), five [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 240 discoverable tests, including 33 [discussion and inbox checks](#discussion-and-inbox-checks), 13 [clock](../backend/tests/test_sla.py), 19 [SLA service](../backend/tests/test_sla_services.py), 26 [lifecycle integration](../backend/tests/test_lifecycle.py), five [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -82,8 +82,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 141 isolated tests. The five health tests use the configured
-database. The other 61 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 170 isolated tests. The five health tests use the configured
+database. The other 65 tests are offline, including in-memory upgrade and downgrade SQL
 generation. Neither opt-in migration module matches the discovery pattern.
 
 The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
@@ -121,12 +121,18 @@ catalog, privileges, revision and rows after rollback. It retries, compares ever
 column by primary key, checks backfills and Alembic drift, then verifies a populated
 downgrade leaves v1.3 intact. See [migration limitations](DATABASE.md#migration-and-compatibility).
 
+### Discussion and inbox checks
+
+Milestone 3.8 includes four [offline input tests](../backend/tests/test_discussion_inputs.py), 11 [note and mention scenarios](../backend/tests/test_discussion.py), nine [inbox scenarios](../backend/tests/test_inbox.py) and nine [race and rollback tests](../backend/tests/test_discussion_races.py). For focused verification use the backend block above and append `python -m unittest -v tests.test_discussion_inputs tests.test_discussion tests.test_inbox tests.test_discussion_races` to its test command. Use a new disposable project for the full run.
+
+Independent connections use barriers and PostgreSQL lock observations to exercise transfers, eligibility changes, link removal, simultaneous adds and edits, delivery during a bulk read and overlapping reads. Failure injection checks atomicity after flush and at commit. Synthetic fixtures include a structurally valid unauthorized mention to verify that a stored alert cannot grant access.
+
 ### Acceptance scenario boundaries
 
 The following preserves the original 32 [v1.2 acceptance scenarios](DATABASE.md#acceptance-tests-for-implementation).
 The current suite also covers scoped reads, manual intake, replay, classification, reassessment, queues, assignment races and the [v1.3 persistence delta](DATABASE.md#verification-boundary).
 
-Milestone 3.6 exercises the [state graph](BUSINESS_LOGIC.md#complaint-lifecycle), replacement memberships, stale decisions, duplicate chains, local disablement, first deadlines, repair evidence and notification delivery. Independent transactions synchronize with barriers and PostgreSQL lock observations. Failure injection covers partially flushed repairs, commit failure and bounded retries. Inbox tests remain later work.
+Milestone 3.6 exercises the [state graph](BUSINESS_LOGIC.md#complaint-lifecycle), replacement memberships, stale decisions, duplicate chains, local disablement, first deadlines, repair evidence and notification delivery. Independent transactions synchronize with barriers and PostgreSQL lock observations. Failure injection covers partially flushed repairs, commit failure and bounded retries.
 
 Milestone 3.7 covers [clock examples](SLA.md#worked-examples), deterministic replay, legacy evidence, threshold catch-up, transaction rollback, evaluator contention and Critical Improvement decisions. The service tests supply database clock expressions at fixed instants. Run the backend block above to include all of them. To smoke-test the [evaluator](NOTIFICATIONS.md#running-the-evaluator) on a fresh disposable database, replace the backend test command in that block with the same command followed by `python -m app.business.sla_evaluator --batch-size 2`. Keep the same cleanup steps.
 
@@ -155,4 +161,4 @@ Milestone 3.7 covers [clock examples](SLA.md#worked-examples), deterministic rep
 | C7–C9 | Manual replay and concurrent creation covered. Prediction acceptance remains planned |
 | S1–S2 | Authorization, redaction, visibility, suspension and restoration |
 | S3 | Tests cover reassessment during policy replacement, retired categories and Critical Improvement re-entry. Interval scoring is covered. Reporting remains planned |
-| S4–S5 | Role eligibility, note visibility and receptionist permissions |
+| S4–S5 | Team note visibility, transfer, historical membership, recipient boundaries and receptionist denial tested |

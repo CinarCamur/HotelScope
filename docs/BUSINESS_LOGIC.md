@@ -1,6 +1,6 @@
 # Milestone 3 business logic
 
-[Product decisions](../PROJECT.md#milestone-31-approved-outcomes) are approved. The [schema](DATABASE.md#v13-contract) and internal read, intake, complaint work, lifecycle and SLA services are implemented. The remaining workflows, alert defaults and roadmap describe planned behavior. Keep the [approved architecture](../ARCHITECTURE.md#analysis-policy), [authorization boundaries](PERMISSIONS.md) and all compatible v1.2 guarantees.
+[Product decisions](../PROJECT.md#milestone-31-approved-outcomes) are approved. The [schema](DATABASE.md#v13-contract) and internal read, intake, complaint work, lifecycle, SLA, discussion and inbox services are implemented. The remaining workflows, alert defaults and roadmap describe planned behavior. Keep the [approved architecture](../ARCHITECTURE.md#analysis-policy), [authorization boundaries](PERMISSIONS.md) and all compatible v1.2 guarantees.
 
 ## First executable scenario
 
@@ -96,6 +96,15 @@ While pending apply the [strict allowlist](PERMISSIONS.md#workflow-overrides). N
 - DUPLICATE requires a distinct live authorized original in the same hotel, possibly another review. The service accepts resolved originals and rejects cancelled or hidden originals. Require hotel-manager authority for cross-department references. Reject a target already marked as an active duplicate and prevent converting an original with active duplicate dependents into a duplicate. Recheck both sides under lock. A prior reactivated cancellation remains historical. Do not merge histories or equate recurring guest reports with duplicates.
 - Preserve internal notes across transfers. Author edits require current note access and a live parent. Reconcile validated mention IDs in the same transaction. No edits to immutable operational evidence through comments. Use an expected content version on edit, such as the prior updated_at plus content equality. On a lost response read existing notes before retrying a non-idempotent add. Never infer comment duplication from identical wording. No attachments.
 
+### Internal notes
+
+Milestone 3.8 implements [DiscussionService](../backend/app/business/discussion.py). A complaint comment is one internal operational note. Its audience follows [historical authorship and current scope](PERMISSIONS.md#discussion-access). There is no audience selector, guest message, attachment or automatic broadcast.
+
+- Supply `hotel_id` and `complaint_id`. Use `discussion` for ascending creation time and UUID order, with `limit` from 1 to 100 (default 25) and the prior `next_cursor` as `after`. Pass `comment_id` for `detail`, `edit`, `hide` or `restore`. Hidden notes stay out of ordinary reads even for managers. Keep the ID for authorized restoration.
+- `add` accepts nonblank Unicode `content` verbatim and optional `mentions` (up to 100 distinct membership UUIDs). `edit` requires the previous `expected_updated_at` and `expected_content`, new content and the complete desired mention list. A stale version requires a fresh read. Mention changes alone advance the version. Only changed text sets `edited_at`. The schema holds the current wording, author and timestamps without a separate revision archive.
+- The writer locks the live review, rechecks and locks its complaint, then locks the applicable note and active links in UUID order. The shared hotel lock stabilizes membership eligibility. A single post-lock instant records changes and [deliveries](NOTIFICATIONS.md#delivery-identity). Failure rolls them all back. Retry a known deadlock or serialization abort at most twice in fresh transactions. An uncertain commit requires a fresh lookup before another add.
+- Notes never modify complaint history, ownership, proposals, first response, SLA evidence or deadlines. Keep manual verification and synthetic examples free of guest data.
+
 ## Transactions and races
 
 Follow [service boundaries](../ARCHITECTURE.md#proposed-transaction-and-integration-boundaries) and [v1.2 lock order](DATABASE.md#lock-order-and-active-references) at READ COMMITTED.
@@ -125,7 +134,7 @@ Use present visibility throughout. Do not claim a historical snapshot of past de
 
 ## Acceptance scenarios
 
-V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). V13-13 and V13-14 and the evaluator and alert portions of V13-15 are also tested. Typed demo setup, notes, inbox, analysis and reporting remain planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
+V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). The discussion portions of V13-07 and V13-11 and V13-13 through V13-15 are also tested. Typed demo setup, analysis and reporting remain planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
 
 | ID | Exercise and expected result |
 | --- | --- |
@@ -160,7 +169,7 @@ Each slice ends with its own focused checks. Public APIs, live model calls and d
 | 3.5 | Classification, reassessment, queues, claims, assignments and transfers implemented. |
 | 3.6 | Lifecycle, independent decisions, duplicates, local deactivation, first deadline and approval guard implemented. V13-10 through 12 except discussion |
 | 3.7 | Interval calculations, Critical Improvement obligations, escalation, deadline revisions and periodic evaluation implemented. V13-13, 14 and alert portions of 15 |
-| 3.8 | Discussion, mentions, inbox and access regressions. V13-15 |
+| 3.8 | Discussion, mentions, inbox and access regressions implemented. V13-07, 11 and 15 |
 | 3.9 | Mocked two-layer comparison, reporting queries and complete first scenario. V13-16 and 17, rerun isolated suite |
 
 Keep unshipped workflows unavailable until their required evidence, timing, access and atomic alerts are complete. Defer attachments, shift scheduling, automatic allocation, formal transfer-request queues, email/push and analytics materialization.
@@ -225,7 +234,7 @@ Numbering follows the independent review. **Approved** means a product decision 
 | D-52 | Approved | Evaluate risk for a new assignee immediately |
 | D-53 | Design | No eligible reader leaves a manager exception. Required persistence failure rolls back |
 | D-54 | Design | First read timestamp, no unread toggle initially |
-| D-55 | Design | Retain removed mentions and restrict access |
+| D-55 | Approved | Retain historical links, validate additions and re-additions, reject self-mentions and duplicates. Suppress inaccessible deliveries |
 | D-56 | Design | Callable evaluator and lightweight scheduled command |
 | D-57 | Design | Generate safe previews on authorized reads |
 | D-58 | Design | Approved labels with stable scoped codes |

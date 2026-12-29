@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    Complaint, ComplaintAssignmentHistory, ComplaintHistory, Department,
+    Complaint, ComplaintAssignmentHistory, ComplaintHistory, ComplaintMention, Department,
     HotelMembership, Notification, Role, User,
 )
 from app.models.enums import ComplaintEventType, ComplaintStatus, ComplaintType, SeverityLevel
@@ -153,15 +153,34 @@ async def _deliver(
         logger.warning("No eligible recipient for %s notification", kind)
         return
 
-    await session.execute(
-        insert(Notification).on_conflict_do_nothing(
-            index_elements=["hotel_id", "recipient_membership_id", "kind", "history_event_id"],
-            index_where=text("kind NOT IN ('MENTION', 'THRESHOLD')"),
-        ),
+    await _insert_notices(
+        session,
         [dict(hotel_id=complaint.hotel_id, complaint_id=complaint.id,
               recipient_membership_id=recipient, kind=kind,
               history_event_id=event.id, created_at=instant or event.created_at)
          for recipient in sorted(recipients)],
+    )
+
+
+async def notify_mentions(session: AsyncSession, links: list[ComplaintMention]) -> None:
+    """Only newly validated and flushed links are delivery sources."""
+    if links:
+        await _insert_notices(session, [
+            dict(hotel_id=link.hotel_id, complaint_id=link.complaint_id,
+                 recipient_membership_id=link.mentioned_membership_id, kind="MENTION",
+                 mention_id=link.id, created_at=link.created_at)
+            for link in links
+        ], mention=True)
+
+
+async def _insert_notices(session: AsyncSession, rows: list[dict], *, mention=False) -> None:
+    source = ["mention_id"] if mention else ["kind", "history_event_id"]
+    predicate = "kind = 'MENTION'" if mention else "kind NOT IN ('MENTION', 'THRESHOLD')"
+    await session.execute(
+        insert(Notification).on_conflict_do_nothing(
+            index_elements=["hotel_id", "recipient_membership_id", *source],
+            index_where=text(predicate),
+        ), rows,
     )
 
 

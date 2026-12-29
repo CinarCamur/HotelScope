@@ -78,7 +78,8 @@ class BusinessFixture(unittest.IsolatedAsyncioTestCase):
         self.db.rollback()
         with self.owner.begin() as conn:
             for model in (
-                m.Notification, m.ComplaintAssignmentHistory, m.ComplaintHistory,
+                m.Notification, m.ComplaintMention, m.ComplaintComment,
+                m.ComplaintAssignmentHistory, m.ComplaintHistory,
                 m.AnalysisIssue, m.AnalysisStep, m.AnalysisRun, m.Complaint,
                 m.Review, m.SLAPolicy, m.ComplaintCategory, m.HotelMembership, m.Department,
             ):
