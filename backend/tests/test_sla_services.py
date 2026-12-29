@@ -32,7 +32,7 @@ def service(cls, member):
     return cls(SyntheticIdentity(member.user_id))
 
 
-class SlaServices(BusinessFixture):
+class SlaFixture(BusinessFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.clock = Clock()
@@ -95,6 +95,8 @@ class SlaServices(BusinessFixture):
         method = self.manage.revise_deadline if revision else self.manage.establish_deadline
         return await method(self.request(reason="Supplier schedule", final_due_at=self.base + minute * MIN))
 
+
+class SlaServices(SlaFixture):
     async def test_r07_contradictory_current_policy_limits_suppress_warnings(self):
         for field, offset in (("due_at", 100 * MIN), ("due_at", -10 * MIN), ("response_due_at", TICK)):
             self.at(0)

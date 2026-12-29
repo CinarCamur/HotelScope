@@ -119,9 +119,9 @@ Follow [service boundaries](../ARCHITECTURE.md#proposed-transaction-and-integrat
 
 ## Reporting contract
 
-Proposed dashboard definitions use scoped queries on current records and ordered evidence. Apply [permission filters](PERMISSIONS.md) before joins, counts and choices. Defer analytics tables. Use hotel-local calendar boundaries converted to half-open UTC ranges. Support today, last 7 or 30 calendar days including today, and custom dates. Compare the preceding equal number of local days for hotel managers. Use percentage points for rate changes. Preserve rating scales. Empty denominator means unavailable.
+The [internal reporting service](REPORTING.md) uses scoped queries on current records and ordered evidence. Apply [permission filters](PERMISSIONS.md) before joins, counts and choices. Defer analytics tables. Use hotel-local calendar boundaries converted to half-open UTC ranges. Support today, last 7 or 30 calendar days including today, and custom dates. Compare the preceding equal number of local days for hotel managers. Use percentage points for rate changes. Preserve rating scales. Empty denominator means unavailable.
 
-| Metric | Proposed unit and cohort |
+| Metric | Unit and cohort |
 | --- | --- |
 | Reviews and complaints | Distinct live IDs created in range counted independently. Include cancellations in volume and show separately. Use an existence filter for review counts filtered by related complaints |
 | Backlog and assignment | Current OPEN, IN_PROGRESS, REOPENED and PENDING_APPROVAL. Separate pending from actionable workload. Count STAFF and DEPARTMENT_MANAGER owners. Show unassigned separately |
@@ -130,13 +130,13 @@ Proposed dashboard definitions use scoped queries on current records and ordered
 | Compliance | On-time divided by eligible measured observations in the corresponding response or closure cohort. Separate action and final-deadline due cohorts with outstanding missed cases included, pending provisional and missing targets reported separately. Exclude currently cancelled and deleted work |
 | Reopen and reactivation | Distinct tickets first resolved in range subsequently reopened by cutoff divided by distinct tickets first resolved in range. Separately count reopening and reactivation events by event date |
 | Distribution | Filter by date, department, category, source, severity, type, status and SLA state. Current ownership for workload, event-time assignment for activity. Include unclassified and retired categories. Label review versus ticket source counts |
-| AI | Correct routes / independently verified eligible predictions. Corrected predictions / evaluated eligible predictions, counted once per issue. Escalations / completed first steps. Mean completed run duration separately from step latency. Keep voluntary feedback separate from held-out evaluation |
+| AI | Explicit acceptances / human decisions. Structured corrections / feedback-evaluated predictions, counted once per issue. Independent accuracy evaluation remains deferred. Escalations / completed first steps. Mean completed run duration separately from step latency. Keep voluntary feedback separate from held-out evaluation |
 
 Use present visibility throughout. Do not claim a historical snapshot of past deletion visibility. Never duplicate denominators through joins to mentions, decisions or repeated feedback.
 
 ## Acceptance scenarios
 
-V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). The discussion portions of V13-07 and V13-11 and V13-13 through V13-15 are also tested. V13-04 and V13-16 cover [synthetic configuration and mock analysis](ANALYSIS.md). Reporting remains planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
+V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). The discussion portions of V13-07 and V13-11 and V13-13 through V13-15 are also tested. V13-04 and V13-16 cover [synthetic configuration and mock analysis](ANALYSIS.md). V13-17 covers [authorized reporting](REPORTING.md). Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
 
 | ID | Exercise and expected result |
 | --- | --- |
@@ -173,7 +173,7 @@ Each slice ends with its own focused checks. Public APIs, live model calls and d
 | 3.7 | Interval calculations, Critical Improvement obligations, escalation, deadline revisions and periodic evaluation implemented. V13-13, 14 and alert portions of 15 |
 | 3.8 | Discussion, mentions, inbox and access regressions implemented. V13-07, 11 and 15 |
 | 3.9B | Implemented mock two-layer routing, reconciliation and feedback. V13-04 and V13-16 |
-| 3.9C | Planned reporting queries and complete first scenario. V13-17 |
+| 3.9C | Implemented authorized reporting queries and synthetic V13-17 coverage |
 
 Keep unshipped workflows unavailable until their required evidence, timing, access and atomic alerts are complete. Defer attachments, shift scheduling, automatic allocation, formal transfer-request queues, email/push and analytics materialization.
 
@@ -262,4 +262,4 @@ No outstanding item requires choosing a different schema in this proposal. Keep 
 - D-39 and D-47 through D-49 and D-52 are settled for the implemented clocks and alerts. See [SLA](SLA.md) and [notifications](NOTIFICATIONS.md).
 - D-66 and D-69 remain later calibration and governance tasks. They do not block synthetic service fixtures.
 
-- D-60 through D-63 are settled for 3.9C. Reporting services remain planned.
+- D-60 through D-63 are settled for 3.9C. See [reporting semantics](REPORTING.md).

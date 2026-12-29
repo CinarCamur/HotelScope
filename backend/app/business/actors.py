@@ -29,6 +29,15 @@ async def resolve_actor(
     session: AsyncSession, identity: IdentityProvider, hotel_id: UUID, *, exclusive: bool = False,
 ) -> Actor:
     """Eligibility changes must request an exclusive hotel lock from the outset."""
+    return await _resolve(session, identity, hotel_id, lock="exclusive" if exclusive else "shared")
+
+
+async def resolve_snapshot_actor(session: AsyncSession, identity: IdentityProvider, hotel_id: UUID) -> Actor:
+    """For read-only repeatable-read transactions with a pinned observation instant."""
+    return await _resolve(session, identity, hotel_id, lock=None)
+
+
+async def _resolve(session, identity, hotel_id, *, lock):
     user_id = principal_id(identity)
 
     # Only granted user columns participate. No ORM identity or lazy graph escapes.
@@ -50,14 +59,16 @@ async def resolve_actor(
 
     # Avoid locking foreign hotels. Serialize with suspension and eligibility
     # changes, then re-read fresh facts after any wait at READ COMMITTED.
-    hotel = await session.scalar(
+    eligible = (
         select(Hotel.id)
         .where(
             Hotel.id == hotel_id, Hotel.is_active, Hotel.deleted_at.is_(None),
             membership_query.exists(),
         )
-        .with_for_update(read=not exclusive)
     )
+    if lock:
+        eligible = eligible.with_for_update(read=lock == "shared")
+    hotel = await session.scalar(eligible)
     if hotel is None:
         raise AccessDenied()
     membership = (await session.execute(membership_query)).one_or_none()

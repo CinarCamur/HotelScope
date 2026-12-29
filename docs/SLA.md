@@ -81,7 +81,7 @@ Authorized queue and detail items include `sla` at a common statement instant. T
 
 Live commands, queues, details and scheduled checks validate historical actors against the membership referenced by each event, including closed memberships, and reconstruct department and ownership from assignment details. Approval requires an independent user and the original solution. An interim plan needs running work and a preceding deadline. Resolution time and wording must agree before reopening. Each measured assessment must agree with its own hotel-scoped immutable policy, including retired and legacy versions. A future event makes live timing unavailable.
 
-For deterministic clock replay call `calculate(ticket, events, instant)` with the complete current snapshot, its ordered timing evidence and an aware instant. The calculation recovers original terms backwards, captures the result at the requested instant and validates the remaining transitions, proposal references and final snapshot. A contradictory suffix invalidates the result. Pure clock fixtures alone cannot establish actor authority or verify missing policy records. Calendar and reporting aggregation remain future work.
+For deterministic clock replay call `calculate(ticket, events, instant)` with the complete current snapshot, its ordered timing evidence and an aware instant. The calculation recovers original terms backwards, captures the result at the requested instant and validates the remaining transitions, proposal references and final snapshot. A contradictory suffix invalidates the result. Pure clock fixtures alone cannot establish actor authority or verify missing policy records. See [reporting](REPORTING.md) for calendar cohorts and aggregated outcomes.
 
 ## Worked examples
 

@@ -37,7 +37,7 @@
 | Retry or reconcile analysis and evaluate full results | Hotel | No | No | No |
 | Evaluate linked prediction | Hotel | Safe team projection | No | No |
 | Read or mark notifications | Own eligible | Own eligible | Own eligible | No ticket notices |
-| Reports and workload | Hotel, comparisons and AI | Team and roster | Team work and own tasks | Receipts only |
+| [Manager reports](REPORTING.md) | Hotel, comparisons and AI | Team and roster only | No | No |
 
 For initial response, later lookup and replay of a review-only submission, require the department manager's current membership to equal the creator membership. Return only the live review ID and analysis status. No original text, complaint list or additional fields.
 
