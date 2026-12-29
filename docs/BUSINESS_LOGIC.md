@@ -174,6 +174,7 @@ Each slice ends with its own focused checks. Public APIs, live model calls and d
 | 3.8 | Discussion, mentions, inbox and access regressions implemented. V13-07, 11 and 15 |
 | 3.9B | Implemented mock two-layer routing, reconciliation and feedback. V13-04 and V13-16 |
 | 3.9C | Implemented authorized reporting queries and synthetic V13-17 coverage |
+| 3.9D | [End-to-end service tests](ACCEPTANCE_TESTS.md) and [synthetic demonstration](DEMO.md) |
 
 Keep unshipped workflows unavailable until their required evidence, timing, access and atomic alerts are complete. Defer attachments, shift scheduling, automatic allocation, formal transfer-request queues, email/push and analytics materialization.
 

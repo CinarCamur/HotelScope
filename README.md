@@ -86,6 +86,8 @@ The frontend tests use Node's built-in test runner. Backend tests need the local
 
 Ordinary backend discovery runs health and offline tests and skips the isolated database classes. Follow [Isolated database integrity tests](docs/INTEGRITY_TESTS.md) for the full suite and separate opt-in migration regressions. Run that Compose file separately from the development stack.
 
+For the Milestone 3.9D service walkthrough, see the [synthetic demonstration](docs/DEMO.md) and [acceptance matrix](docs/ACCEPTANCE_TESTS.md).
+
 ### Migrations
 
 The repository chain is `base → a137d82f0c49` (Milestone 2, v1.2) `→ b83c29e41f06` (v1.3 head). Pulling code and starting services leave each developer's installed revision unchanged. Use `current` to check it. The commands below work from the repository root in PowerShell and macOS shells. Stop at any failure.

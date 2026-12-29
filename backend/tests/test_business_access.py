@@ -43,6 +43,22 @@ class BusinessFixture(unittest.IsolatedAsyncioTestCase):
         cls.addClassCleanup(cls.owner.dispose)
 
     async def asyncSetUp(self):
+        await self.prepare_hotels()
+        self.team = self.department("LINEN")
+        self.other = self.department("REPAIRS")
+        self.manager = self.member("HOTEL_MANAGER")
+        self.lead = self.member("DEPARTMENT_MANAGER", self.team)
+        self.staff = self.member("STAFF", self.team)
+        self.reception = self.member("RECEPTIONIST", self.team)
+        self.visitor = self.member("HOTEL_MANAGER", site=self.foreign)
+        self.review = self.new_review(self.reception)
+        self.ticket = self.complaint(self.team)
+        self.db.commit()
+        self.review_lookup = dict(hotel_id=self.local.id, review_id=self.review.id)
+        self.ticket_lookup = dict(hotel_id=self.local.id, complaint_id=self.ticket.id)
+
+    async def prepare_hotels(self):
+        """Guard and register clean hotels before adding any scenario-specific data."""
         # Check the actual service connection before any fixture writes. Dispose
         # its pool before unittest switches event loops.
         self.addAsyncCleanup(business_engine.dispose)
@@ -60,18 +76,6 @@ class BusinessFixture(unittest.IsolatedAsyncioTestCase):
         self.source = self.db.scalar(sa.select(m.ReviewSource.id).where(
             m.ReviewSource.code == "IN_PERSON",
         ))
-        self.team = self.department("LINEN")
-        self.other = self.department("REPAIRS")
-        self.manager = self.member("HOTEL_MANAGER")
-        self.lead = self.member("DEPARTMENT_MANAGER", self.team)
-        self.staff = self.member("STAFF", self.team)
-        self.reception = self.member("RECEPTIONIST", self.team)
-        self.visitor = self.member("HOTEL_MANAGER", site=self.foreign)
-        self.review = self.new_review(self.reception)
-        self.ticket = self.complaint(self.team)
-        self.db.commit()
-        self.review_lookup = dict(hotel_id=self.local.id, review_id=self.review.id)
-        self.ticket_lookup = dict(hotel_id=self.local.id, complaint_id=self.ticket.id)
 
     def remove_fixtures(self):
         ids = (self.local.id, self.foreign.id)
