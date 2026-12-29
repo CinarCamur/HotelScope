@@ -1,4 +1,4 @@
-"""Current-scope queues and details. Each result comes from one statement."""
+"""Current-scope queues and details with immutable evidence pinned to each visible version."""
 
 from datetime import UTC, timedelta
 
@@ -18,6 +18,8 @@ from .events import eligible_owners, managers
 from .policies import ACTIONABLE, Actor, RoleCode
 from .schemas import ComplaintLookup
 from .sessions import sessions
+from .sla import calculate
+from .sla_alerts import ledgers
 from .work_schemas import (
     ComplaintDetail, HotelDetail, ManagerDetail, QueueCursor, QueueItem, QueueLookup,
     QueuePage, Suggestion,
@@ -129,6 +131,7 @@ def _projection(actor: Actor):
     return (
         select(
             Complaint.id.label("complaint_id"), Complaint.status, Complaint.created_at,
+            Complaint.sla_policy_id, Complaint.resolved_at, func.statement_timestamp().label("as_of"),
             Complaint.department_id, Department.code.label("department_code"),
             Complaint.category_id, ComplaintCategory.code.label("category_code"),
             Complaint.severity, Complaint.complaint_type, Complaint.assigned_to,
@@ -147,7 +150,7 @@ def _projection(actor: Actor):
     )
 
 
-def _item(row) -> QueueItem:
+def _item(row, events) -> QueueItem:
     values = {key: row._mapping[key] for key in QueueItem.model_fields if key in row._mapping}
     values["needs_confirmation"] = row.reception and not row.confirmed
     base = row.created_at.astimezone(UTC)
@@ -160,7 +163,7 @@ def _item(row) -> QueueItem:
     reason = None
     if row.due_at is None:
         reason = "INCOMPLETE" if not row.severity or not row.complaint_type else "NO_POLICY"
-    return QueueItem(**values, unmeasured_reason=reason)
+    return QueueItem(**values, unmeasured_reason=reason, sla=calculate(row, events, row.as_of).timing)
 
 
 class QueueService:
@@ -189,7 +192,10 @@ class QueueService:
             rows = (await session.execute(
                 query.order_by(Complaint.created_at, Complaint.id).limit(request.limit + 1)
             )).all()
-            items = tuple(_item(row) for row in rows[:request.limit])
+            page = rows[:request.limit]
+            versions = {row.complaint_id: row.event_number for row in page}
+            history = await ledgers(session, actor.hotel_id, versions) if versions else {}
+            items = tuple(_item(row, history[row.complaint_id]) for row in page)
             cursor = None
             if len(rows) > request.limit:
                 cursor = QueueCursor(created_at=items[-1].created_at, complaint_id=items[-1].complaint_id)
@@ -218,7 +224,8 @@ class QueueService:
             if not rows:
                 raise NotFound()
             row = rows[0]
-            values = _item(row).model_dump() | dict(location=row.location)
+            history = await ledgers(session, actor.hotel_id, {row.complaint_id: row.event_number})
+            values = _item(row, history[row.complaint_id]).model_dump() | dict(location=row.location)
             if actor.role == RoleCode.STAFF:
                 result = ComplaintDetail(**values)
             else:

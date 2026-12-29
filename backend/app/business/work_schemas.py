@@ -11,6 +11,7 @@ from pydantic import (
 from app.models.enums import ComplaintType, SeverityLevel
 
 from .schemas import ComplaintLookup, ComplaintSummary, DomainInput, Lookup, Text
+from .sla import Timing
 
 
 class Change(ComplaintLookup):
@@ -62,6 +63,7 @@ class QueueLookup(Lookup):
 
 
 class QueueItem(ComplaintSummary):
+    sla: Timing | None
     event_number: int
     submission_event_id: UUID | None
     frozen: bool

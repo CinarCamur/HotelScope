@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 175 discoverable tests, including 26 [lifecycle integration](../backend/tests/test_lifecycle.py), five [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 207 discoverable tests, including 13 [clock](../backend/tests/test_sla.py), 19 [SLA service](../backend/tests/test_sla_services.py), 26 [lifecycle integration](../backend/tests/test_lifecycle.py), five [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -82,8 +82,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 122 isolated tests. The five health tests use the configured
-database. The other 48 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 141 isolated tests. The five health tests use the configured
+database. The other 61 tests are offline, including in-memory upgrade and downgrade SQL
 generation. Neither opt-in migration module matches the discovery pattern.
 
 The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
@@ -126,14 +126,16 @@ downgrade leaves v1.3 intact. See [migration limitations](DATABASE.md#migration-
 The following preserves the original 32 [v1.2 acceptance scenarios](DATABASE.md#acceptance-tests-for-implementation).
 The current suite also covers scoped reads, manual intake, replay, classification, reassessment, queues, assignment races and the [v1.3 persistence delta](DATABASE.md#verification-boundary).
 
-Milestone 3.6 exercises the [state graph](BUSINESS_LOGIC.md#complaint-lifecycle), replacement memberships, stale decisions, duplicate chains, local disablement, first deadlines, repair evidence and notification delivery. Independent transactions synchronize with barriers and PostgreSQL lock observations. Failure injection covers partially flushed repairs, commit failure and bounded retries. Full SLA scoring and inbox tests remain later work.
+Milestone 3.6 exercises the [state graph](BUSINESS_LOGIC.md#complaint-lifecycle), replacement memberships, stale decisions, duplicate chains, local disablement, first deadlines, repair evidence and notification delivery. Independent transactions synchronize with barriers and PostgreSQL lock observations. Failure injection covers partially flushed repairs, commit failure and bounded retries. Inbox tests remain later work.
+
+Milestone 3.7 covers [clock examples](SLA.md#worked-examples), deterministic replay, legacy evidence, threshold catch-up, transaction rollback, evaluator contention and Critical Improvement decisions. The service tests supply database clock expressions at fixed instants. Run the backend block above to include all of them. To smoke-test the [evaluator](NOTIFICATIONS.md#running-the-evaluator) on a fresh disposable database, replace the backend test command in that block with the same command followed by `python -m app.business.sla_evaluator --batch-size 2`. Keep the same cleanup steps.
 
 | ID | Database or ORM coverage | Deferred work |
 | --- | --- | --- |
 | D1 | Required intake fields, nonblank text, rating pairs and bounds | Intake input validation covered by offline tests |
 | D2 | Case-insensitive uniqueness, whitespace, country format, extended tag storage, bulk timestamps | Real country, timezone and language validation, normalization |
 | D3 | Cross-hotel department, membership, author, deletion, policy, reviewer and assignment FKs | Active status and authority |
-| D4 | Assignment and SLA bundles, department/category scope, severity and deadlines | Eligibility and typed selection tested. Full interval scoring remains planned |
+| D4 | Assignment and SLA bundles, department/category scope, severity and deadlines | Eligibility and typed selection tested. Interval accounting and historical scoring tested |
 | D5 | Active membership and policy replacement, closure time, unique origins, keys and sequence numbers, multiple matches | Replacement and decision protocols |
 | D6 | Review and step scope, disposition and feedback shapes, pending predictions | Semantic consistency of predictions and feedback |
 | D7 | Active steps, layers, terminal fields, confidence, counts and JSON shape | Dispatch order and versioned payload validation |
@@ -152,5 +154,5 @@ Milestone 3.6 exercises the [state graph](BUSINESS_LOGIC.md#complaint-lifecycle)
 | C6 | Tests verify service rollback on second history, notice and commit failures, retry and isolation from independent readers. Worker dispatch remains deferred. |
 | C7–C9 | Manual replay and concurrent creation covered. Prediction acceptance remains planned |
 | S1–S2 | Authorization, redaction, visibility, suspension and restoration |
-| S3 | Tests cover reassessment during policy replacement, retired categories and Critical Improvement re-entry. Interval scoring and reporting remain planned |
+| S3 | Tests cover reassessment during policy replacement, retired categories and Critical Improvement re-entry. Interval scoring is covered. Reporting remains planned |
 | S4–S5 | Role eligibility, note visibility and receptionist permissions |

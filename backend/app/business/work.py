@@ -18,6 +18,7 @@ from .events import append_history, eligible_owners, notify_managers, notify_own
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
 from .queues import confirmed, event_number, linked_issue
 from .sessions import sessions
+from .sla_alerts import evaluate_locked
 from .work_schemas import Assignment, Change, ChangeReceipt, Classification, Routing
 
 
@@ -72,6 +73,7 @@ class WorkService:
                             owner = actor.membership_id
                         await _assign(session, actor, ticket, request, instant, owner)
                         number = request.expected_event_number + 1
+                    await evaluate_locked(session, ticket, instant)
                     result = ChangeReceipt(complaint_id=ticket.id, event_number=number)
                 return result
             except DBAPIError as error:

@@ -13,6 +13,7 @@ from .lifecycle import read_evidence, repair_links
 from .lifecycle_schemas import Deactivation, Retirement
 from .policies import ACTIONABLE, RoleCode
 from .sessions import sessions
+from .sla_alerts import evaluate_locked
 
 
 class DeactivationService:
@@ -82,10 +83,9 @@ async def _deactivate(session, actor, request, locked_user):
     # Losing a reviewer can freeze a proposal even when its owner is eligible.
     affected = [Complaint.assigned_to == member.id]
     if role == RoleCode.HOTEL_MANAGER:
-        affected.append(Complaint.status == Status.PENDING_APPROVAL)
+        affected.append(Complaint.status.in_((*ACTIONABLE, Status.PENDING_APPROVAL)))
     elif role == RoleCode.DEPARTMENT_MANAGER:
-        affected.append((Complaint.status == Status.PENDING_APPROVAL)
-                        & (Complaint.department_id == member.department_id))
+        affected.append(Complaint.department_id == member.department_id)
     relevant = (*_live(actor.hotel_id), or_(*affected))
     await session.execute(
         select(Review.id).select_from(Complaint).join(Complaint.review)
@@ -101,10 +101,11 @@ async def _deactivate(session, actor, request, locked_user):
         disabled_owner = ticket.assigned_to == member.id
         if ticket.status == Status.PENDING_APPROVAL and disabled_owner and not request.emergency:
             raise Conflict()
-        evidence, number = await read_evidence(session, ticket)
         if ticket.status == Status.PENDING_APPROVAL:
+            evidence, _ = await read_evidence(session, ticket)
             pending.append((ticket, evidence))
-        else:
+        elif disabled_owner:
+            _, number = await read_evidence(session, ticket)
             await repair_links(session, actor, ticket, instant, number, request.reason, clear_owner=True)
 
     await session.execute(
@@ -116,6 +117,8 @@ async def _deactivate(session, actor, request, locked_user):
     for ticket, evidence in pending:
         await notify_pending(session, ticket, evidence.submission, evidence.submitter_user,
                              instant=instant)
+    for ticket in tickets:
+        await evaluate_locked(session, ticket, instant, strict=False)
 
 
 async def _retire(session, request):

@@ -50,7 +50,7 @@ For initial response, later lookup and replay of a review-only submission, requi
 
 ## Information boundaries
 
-Milestone 3.6 adds first response, final deadline, pending submission ID and a frozen-work flag to scoped queues and details. The flag identifies pending work with a disabled owner or no independent reviewer. These projections omit proposal text, decision reasons and historical memberships.
+Milestone 3.6 adds first response, final deadline, pending submission ID and a frozen-work flag to scoped queues and details. The flag identifies pending work with a disabled owner or no independent reviewer. Milestone 3.7 includes [SLA timing](SLA.md#reading-results) in the same hotel and team projections. These projections omit proposal text, interim measures, action plans, decision reasons, delivery recipients and historical memberships. Receptionist receipts remain unchanged. The internal periodic evaluator has no user-facing lookup or authority to change lifecycle evidence.
 
 Department queues use structured department and category codes, classification, status, assignment and timing fields. Department details allow locations formatted as Room plus one letter or one to four digits with an optional uppercase letter, or Floor plus one or two digits. Other locations, review links and unrestricted issue text remain hotel-manager only. Department managers can see structured suggestions linked to their current tickets when the suggested department matches their own or is absent. Staff receive no suggestions.
 

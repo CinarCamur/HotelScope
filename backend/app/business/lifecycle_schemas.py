@@ -45,6 +45,12 @@ class Deadline(Reasoned):
     final_due_at: AwareDatetime
 
 
+class ActionPlan(Reasoned):
+    interim_measure: Text = Field(repr=False)
+    action_plan: Text = Field(repr=False)
+    final_due_at: AwareDatetime | None = None
+
+
 class Deactivation(Lookup):
     membership_id: UUID4
     emergency: StrictBool = False

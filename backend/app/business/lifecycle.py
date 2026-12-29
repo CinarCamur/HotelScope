@@ -19,11 +19,12 @@ from .events import (
 )
 from .lifecycle_rules import Evidence, inspect_history, transition
 from .lifecycle_schemas import (
-    Cancellation, Deadline, Decision, Reasoned, ReturnDecision, Solution, Transition,
+    ActionPlan, Cancellation, Deadline, Decision, Reasoned, ReturnDecision, Solution, Transition,
 )
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
 from .queues import confirmed, critical_improvement, receptionist_created
 from .sessions import sessions
+from .sla_alerts import evaluate_locked
 from .work_schemas import ChangeReceipt
 
 
@@ -61,6 +62,12 @@ class LifecycleService:
     async def establish_deadline(self, data: dict) -> ChangeReceipt:
         return await self._execute("deadline", Deadline.parse(data))
 
+    async def revise_deadline(self, data: dict) -> ChangeReceipt:
+        return await self._execute("revise", Deadline.parse(data))
+
+    async def record_action(self, data: dict) -> ChangeReceipt:
+        return await self._execute("action", ActionPlan.parse(data))
+
     async def _execute(self, command: str, request: Transition) -> ChangeReceipt:
         for attempt in range(3):
             try:
@@ -71,7 +78,13 @@ class LifecycleService:
                     if last != request.expected_event_number:
                         raise Conflict()
                     instant = await session.scalar(select(func.clock_timestamp()))
+                    if command in ("resolve", "submit", "cancel", "approve", "revise"):
+                        # Score the outgoing interval or expiring target while it still applies.
+                        # A submission exactly at 24 hours still earns provisional credit.
+                        await evaluate_locked(session, ticket, instant, completing=command == "resolve",
+                                              outgoing_staff_only=command == "submit")
                     event = await _apply(session, actor, ticket, command, request, evidence, instant)
+                    await evaluate_locked(session, ticket, instant)
                     result = ChangeReceipt(complaint_id=ticket.id, event_number=event.event_number)
                 return result
             except DBAPIError as error:
@@ -182,18 +195,35 @@ async def _apply(
 ) -> ComplaintHistory:
     number = request.expected_event_number
     scope = ComplaintScope(ticket.hotel_id, ticket.department_id, ticket.assigned_to, ticket.status)
-    if isinstance(request, Deadline):
-        if actor.role != RoleCode.HOTEL_MANAGER:
+    if isinstance(request, (Deadline, ActionPlan)):
+        plan = isinstance(request, ActionPlan)
+        if plan and not (scope.can_supervise(actor) or scope.owns(actor)):
             raise AccessDenied()
-        if (ticket.status not in (*ACTIONABLE, Status.PENDING_APPROVAL) or evidence.final_due_at
+        if request.final_due_at is not None and actor.role != RoleCode.HOTEL_MANAGER:
+            raise AccessDenied()
+        allowed = ACTIONABLE if plan else (*ACTIONABLE, Status.PENDING_APPROVAL)
+        if (ticket.status not in allowed
                 or not await session.scalar(select(critical_improvement()).select_from(Complaint)
                                             .where(Complaint.id == ticket.id,
                                                    Complaint.hotel_id == ticket.hotel_id))):
             raise Conflict()
-        if request.final_due_at <= instant:
-            raise InvalidInput()
-        event = ComplaintHistory(event_type=Event.FINAL_DEADLINE, reason=request.reason,
-                                 final_due_at=request.final_due_at)
+        if request.final_due_at is not None:
+            if request.final_due_at <= instant:
+                raise InvalidInput()
+            if ((command == "revise") != (evidence.final_due_at is not None)
+                    or request.final_due_at == evidence.final_due_at):
+                raise Conflict()
+            event = ComplaintHistory(event_type=Event.FINAL_DEADLINE, reason=request.reason,
+                                     final_due_at=request.final_due_at)
+            await append_history(session, ticket, event, actor_id=actor.membership_id,
+                                 instant=instant, expected_last=number)
+            if not plan:
+                return event
+            number += 1
+        elif evidence.final_due_at is None:
+            raise Conflict()
+        event = ComplaintHistory(event_type=Event.ACTION_PLAN, reason=request.reason,
+                                 interim_measure=request.interim_measure, action_plan=request.action_plan)
         await append_history(session, ticket, event, actor_id=actor.membership_id,
                              instant=instant, expected_last=number)
         return event
