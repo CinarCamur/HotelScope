@@ -6,10 +6,10 @@ from sqlalchemy import and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import aliased
 
 from app.models import (
-    AnalysisIssue, Complaint, ComplaintAssignmentHistory, ComplaintCategory, ComplaintHistory,
+    AnalysisIssue, Complaint, ComplaintCategory, ComplaintHistory,
     Department, HotelMembership, Role,
 )
-from app.models.enums import ComplaintEventType, ComplaintStatus, IssueDisposition
+from app.models.enums import ComplaintStatus, IssueDisposition
 
 from .access import visible_complaint
 from .actors import IdentityProvider, resolve_actor
@@ -18,7 +18,6 @@ from .events import eligible_owners, managers
 from .policies import ACTIONABLE, Actor, RoleCode
 from .schemas import ComplaintLookup
 from .sessions import sessions
-from .sla import calculate
 from .sla_alerts import ledgers
 from .work_schemas import (
     ComplaintDetail, HotelDetail, ManagerDetail, QueueCursor, QueueItem, QueueLookup,
@@ -35,30 +34,6 @@ def event_number():
     )
 
 
-def confirmed():
-    # Only an actual change to the route or classification invalidates confirmation.
-    history, detail = ComplaintHistory, ComplaintAssignmentHistory
-    latest = (
-        select(history.event_type)
-        .outerjoin(detail, and_(detail.hotel_id == history.hotel_id, detail.id == history.id))
-        .where(
-            history.hotel_id == Complaint.hotel_id, history.complaint_id == Complaint.id,
-            or_(
-                history.event_type == ComplaintEventType.CLASSIFIED,
-                detail.previous_department_id.is_distinct_from(detail.new_department_id),
-                and_(history.event_type == ComplaintEventType.CORRECTION, or_(*(
-                    history.previous_values[field].astext.is_distinct_from(
-                        history.new_values[field].astext
-                    ) for field in ("category_id", "severity", "complaint_type")
-                ))),
-            ),
-        )
-        .order_by(history.event_number.desc()).limit(1)
-        .correlate(Complaint).scalar_subquery()
-    )
-    return func.coalesce(latest == ComplaintEventType.CLASSIFIED, False)
-
-
 def linked_issue(actor: Actor):
     conditions = [
         AnalysisIssue.hotel_id == Complaint.hotel_id,
@@ -72,24 +47,6 @@ def linked_issue(actor: Actor):
     elif actor.role != RoleCode.HOTEL_MANAGER:
         raise AccessDenied()
     return and_(*conditions)
-
-
-def critical_improvement():
-    # The current snapshot covers initial classification. After a change the
-    # immutable prior pair preserves the obligation, even without a policy.
-    prior = (
-        select(ComplaintHistory.id)
-        .where(
-            ComplaintHistory.hotel_id == Complaint.hotel_id,
-            ComplaintHistory.complaint_id == Complaint.id,
-            ComplaintHistory.event_type == ComplaintEventType.CORRECTION,
-            ComplaintHistory.previous_values.contains(
-                {"severity": "CRITICAL", "complaint_type": "IMPROVEMENT"}
-            ),
-        ).correlate(Complaint).exists()
-    )
-    return or_(and_(Complaint.severity == "CRITICAL", Complaint.complaint_type == "IMPROVEMENT"),
-               prior)
 
 
 def receptionist_created():
@@ -127,7 +84,8 @@ def _projection(actor: Actor):
     owner = eligible_owners(Complaint.hotel_id, Complaint.department_id).where(
         HotelMembership.id == Complaint.assigned_to
     ).correlate(Complaint).exists()
-    frozen = and_(pending, or_(~reviewer, and_(Complaint.assigned_to.is_not(None), ~owner)))
+    disabled_owner = and_(Complaint.assigned_to.is_not(None), ~owner)
+    frozen = and_(pending, or_(~reviewer, disabled_owner))
     return (
         select(
             Complaint.id.label("complaint_id"), Complaint.status, Complaint.created_at,
@@ -136,12 +94,8 @@ def _projection(actor: Actor):
             Complaint.category_id, ComplaintCategory.code.label("category_code"),
             Complaint.severity, Complaint.complaint_type, Complaint.assigned_to,
             Complaint.response_due_at, Complaint.due_at, event_number().label("event_number"),
-            confirmed().label("confirmed"), receptionist_created().label("reception"),
-            critical_improvement().label("critical_improvement"), Complaint.first_response_at,
-            case((pending, latest_history(ComplaintHistory.id, proposal))).label("submission_event_id"),
-            latest_history(ComplaintHistory.final_due_at,
-                           ComplaintHistory.event_type == ComplaintEventType.FINAL_DEADLINE
-                           ).label("final_due_at"),
+            Complaint.created_by, receptionist_created().label("reception"), Complaint.first_response_at,
+            disabled_owner.label("disabled_owner"),
             frozen.label("frozen"),
         )
         .select_from(Complaint).join(Complaint.review)
@@ -150,20 +104,33 @@ def _projection(actor: Actor):
     )
 
 
-def _item(row, events) -> QueueItem:
+def _item(row, ledger, actor: Actor) -> QueueItem:
+    result = ledger.evaluate(row, row.as_of)
+    evidence = result.evidence
+    critical = evidence is not None and evidence.critical
     values = {key: row._mapping[key] for key in QueueItem.model_fields if key in row._mapping}
-    values["needs_confirmation"] = row.reception and not row.confirmed
+    values["confirmed"] = evidence is not None and evidence.confirmed
+    values["needs_confirmation"] = row.reception and not values["confirmed"]
+    values["submission_event_id"] = evidence.submission.id if evidence and evidence.submission else None
+    values["final_due_at"] = evidence.final_due_at if evidence else None
+    values["cleanup_required"] = (
+        actor.role in (RoleCode.HOTEL_MANAGER, RoleCode.DEPARTMENT_MANAGER)
+        and row.status in (*ACTIONABLE, ComplaintStatus.PENDING_APPROVAL)
+        and (row.disabled_owner or result.timing is None)
+    )
+    if row.status == ComplaintStatus.PENDING_APPROVAL and evidence is None:
+        values["frozen"] = True
     base = row.created_at.astimezone(UTC)
     values["critical_improvement_response_base"] = (
-        base + timedelta(minutes=5) if row.critical_improvement else None
+        base + timedelta(minutes=5) if critical else None
     )
     values["critical_improvement_action_due_at"] = (
-        base + timedelta(hours=24) if row.critical_improvement else None
+        base + timedelta(hours=24) if critical else None
     )
     reason = None
     if row.due_at is None:
         reason = "INCOMPLETE" if not row.severity or not row.complaint_type else "NO_POLICY"
-    return QueueItem(**values, unmeasured_reason=reason, sla=calculate(row, events, row.as_of).timing)
+    return QueueItem(**values, unmeasured_reason=reason, sla=result.timing)
 
 
 class QueueService:
@@ -193,9 +160,8 @@ class QueueService:
                 query.order_by(Complaint.created_at, Complaint.id).limit(request.limit + 1)
             )).all()
             page = rows[:request.limit]
-            versions = {row.complaint_id: row.event_number for row in page}
-            history = await ledgers(session, actor.hotel_id, versions) if versions else {}
-            items = tuple(_item(row, history[row.complaint_id]) for row in page)
+            history = await ledgers(session, actor.hotel_id, {row.complaint_id: row for row in page})
+            items = tuple(_item(row, history[row.complaint_id], actor) for row in page)
             cursor = None
             if len(rows) > request.limit:
                 cursor = QueueCursor(created_at=items[-1].created_at, complaint_id=items[-1].complaint_id)
@@ -207,6 +173,13 @@ class QueueService:
         async with sessions.begin() as session:
             actor = await resolve_actor(session, self._identity, request.hotel_id)
             query = _projection(actor).where(Complaint.id == request.complaint_id)
+            # Pin the note comparison to this statement. A concurrent reopen may
+            # clear the snapshot before the version-bounded event read.
+            resolved_note = latest_history(ComplaintHistory.resolution_note,
+                                           ComplaintHistory.new_status == ComplaintStatus.RESOLVED)
+            query = query.add_columns(
+                Complaint.resolution_note.is_not_distinct_from(resolved_note).label("matches_resolution")
+            )
             if actor.role == RoleCode.HOTEL_MANAGER:
                 query = query.add_columns(Complaint.location, Complaint.review_id,
                                           Complaint.title, Complaint.description)
@@ -224,8 +197,8 @@ class QueueService:
             if not rows:
                 raise NotFound()
             row = rows[0]
-            history = await ledgers(session, actor.hotel_id, {row.complaint_id: row.event_number})
-            values = _item(row, history[row.complaint_id]).model_dump() | dict(location=row.location)
+            history = await ledgers(session, actor.hotel_id, {row.complaint_id: row})
+            values = _item(row, history[row.complaint_id], actor).model_dump() | dict(location=row.location)
             if actor.role == RoleCode.STAFF:
                 result = ComplaintDetail(**values)
             else:

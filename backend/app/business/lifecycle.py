@@ -7,7 +7,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.models import Complaint, ComplaintHistory, Department, HotelMembership, Review, Role
+from app.models import Complaint, ComplaintHistory, Department, HotelMembership, Review
 from app.models.enums import ComplaintEventType as Event, ComplaintStatus as Status
 
 from .access import visible_complaint
@@ -17,14 +17,13 @@ from .errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFoun
 from .events import (
     append_history, eligible_owners, notify_decision, notify_pending, notify_return, update_snapshot,
 )
-from .lifecycle_rules import Evidence, inspect_history, transition
+from .lifecycle_rules import Evidence, transition
 from .lifecycle_schemas import (
     ActionPlan, Cancellation, Deadline, Decision, Reasoned, ReturnDecision, Solution, Transition,
 )
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
-from .queues import confirmed, critical_improvement, receptionist_created
 from .sessions import sessions
-from .sla_alerts import evaluate_locked
+from .sla_alerts import evaluate_locked, ledgers
 from .work_schemas import ChangeReceipt
 
 
@@ -74,15 +73,18 @@ class LifecycleService:
                 async with sessions.begin() as session:
                     actor = await resolve_actor(session, self._identity, request.hotel_id)
                     ticket = await _lock(session, actor, request)
-                    evidence, last = await read_evidence(session, ticket)
-                    if last != request.expected_event_number:
+                    ledger = (await ledgers(session, ticket.hotel_id, {ticket.id: ticket}))[ticket.id]
+                    if len(ledger.events) != request.expected_event_number:
                         raise Conflict()
                     instant = await session.scalar(select(func.clock_timestamp()))
-                    if command in ("resolve", "submit", "cancel", "approve", "revise"):
-                        # Score the outgoing interval or expiring target while it still applies.
-                        # A submission exactly at 24 hours still earns provisional credit.
-                        await evaluate_locked(session, ticket, instant, completing=command == "resolve",
-                                              outgoing_staff_only=command == "submit")
+                    # Validate the outgoing snapshot before any repair or replacement.
+                    # First deadline entry only delivers tasks that still apply after entry.
+                    outgoing = await evaluate_locked(
+                        session, ticket, instant, ledger=ledger, completing=command == "resolve",
+                        deliver=command in ("resolve", "submit", "cancel", "approve", "revise"),
+                        outgoing_staff_only=command == "submit",
+                    )
+                    evidence = outgoing.evidence
                     event = await _apply(session, actor, ticket, command, request, evidence, instant)
                     await evaluate_locked(session, ticket, instant)
                     result = ChangeReceipt(complaint_id=ticket.id, event_number=event.event_number)
@@ -140,17 +142,6 @@ async def _has_duplicates(session: AsyncSession, ticket: Complaint) -> bool:
     ))
 
 
-async def read_evidence(session: AsyncSession, ticket: Complaint) -> tuple[Evidence, int]:
-    # Membership roles and user IDs are immutable. Include closed memberships.
-    rows = (await session.execute(
-        select(ComplaintHistory, HotelMembership.user_id, Role.code)
-        .select_from(ComplaintHistory).outerjoin(ComplaintHistory.actor).outerjoin(HotelMembership.role)
-        .where(ComplaintHistory.hotel_id == ticket.hotel_id, ComplaintHistory.complaint_id == ticket.id)
-        .order_by(ComplaintHistory.event_number)
-    )).all()
-    return inspect_history(ticket, rows), len(rows)
-
-
 async def repair_links(
     session: AsyncSession, actor: Actor, ticket: Complaint, instant: datetime,
     number: int, reason: str, *, clear_owner: bool,
@@ -202,10 +193,7 @@ async def _apply(
         if request.final_due_at is not None and actor.role != RoleCode.HOTEL_MANAGER:
             raise AccessDenied()
         allowed = ACTIONABLE if plan else (*ACTIONABLE, Status.PENDING_APPROVAL)
-        if (ticket.status not in allowed
-                or not await session.scalar(select(critical_improvement()).select_from(Complaint)
-                                            .where(Complaint.id == ticket.id,
-                                                   Complaint.hotel_id == ticket.hotel_id))):
+        if ticket.status not in allowed or not evidence.critical:
             raise Conflict()
         if request.final_due_at is not None:
             if request.final_due_at <= instant:
@@ -237,18 +225,20 @@ async def _apply(
         event.decision = command.upper()
 
     if command in ("resolve", "submit", "approve"):
-        reception, verified, critical = (await session.execute(
-            select(receptionist_created(), confirmed(), critical_improvement()).select_from(Complaint)
-            .where(Complaint.id == ticket.id, Complaint.hotel_id == ticket.hotel_id)
-        )).one()
-        evidence.check_solution(command, ticket, reception and not verified, critical, instant)
+        evidence.check_solution(command, ticket, evidence.reception and not evidence.confirmed,
+                                evidence.critical, instant)
         await validate_route(session, actor.hotel_id, ticket.department_id, None)
 
     values = dict(status=destination)
     if command == "start" and ticket.first_response_at is None:
         values["first_response_at"] = instant
     elif destination == Status.RESOLVED:
-        solution = request.solution if command == "resolve" else evidence.submission.submitted_solution
+        solution = request.solution if command == "resolve" else await session.scalar(
+            select(ComplaintHistory.submitted_solution).where(
+                ComplaintHistory.hotel_id == ticket.hotel_id, ComplaintHistory.complaint_id == ticket.id,
+                ComplaintHistory.id == evidence.submission.id,
+            )
+        )
         event.resolution_note = solution
         values.update(resolved_at=instant, resolution_note=solution)
     elif command == "submit":

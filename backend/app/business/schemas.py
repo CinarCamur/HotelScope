@@ -1,9 +1,13 @@
 """Shared input validation, scoped lookups and explicit read projections."""
 
+import re
+from datetime import UTC, datetime
 from typing import Annotated, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, UUID4, ValidationError
+from pydantic import (
+    AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, UUID4, ValidationError,
+)
 
 from app.models.enums import AnalysisStatus, ComplaintStatus
 
@@ -21,6 +25,27 @@ def nonblank(value: str) -> str:
 
 
 Text = Annotated[str, AfterValidator(nonblank)]
+
+
+def _timestamp(value):
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str) or ":" not in value or re.search(r"[.,]\d{7}", value):
+        raise ValueError("Expected a timestamp with at most microsecond precision")
+    return value
+
+
+def _as_utc(value: datetime) -> datetime:
+    try:
+        instant = value.astimezone(UTC)
+        if instant.astimezone(value.tzinfo).replace(tzinfo=None) != value.replace(tzinfo=None):
+            raise ValueError("Nonexistent local time")
+        return instant
+    except OverflowError:
+        raise ValueError("Timestamp out of range") from None
+
+
+Timestamp = Annotated[AwareDatetime, BeforeValidator(_timestamp), AfterValidator(_as_utc)]
 
 
 class DomainInput(BaseModel):

@@ -1,12 +1,13 @@
 """Exact interval accounting. No database, local clock or mutable policy lookups."""
 
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.models.enums import ComplaintStatus as Status, ComplaintType, SeverityLevel
 
-from .lifecycle_rules import EDGES
+from .lifecycle_rules import EDGES, Evidence, inspect_history
 from .policies import ACTIONABLE, RoleCode
 
 ZERO = timedelta()
@@ -74,6 +75,7 @@ class Evaluation:
     assessment_id: UUID | None = None
     critical_id: UUID | None = None
     deadline_id: UUID | None = None
+    evidence: Evidence | None = None
 
 
 def reached_level(staff: timedelta, budget: timedelta | None) -> int | None:
@@ -87,7 +89,12 @@ def reached_level(staff: timedelta, budget: timedelta | None) -> int | None:
 def _instant(value):
     if value is None:
         return None
-    return utc(datetime.fromisoformat(value) if isinstance(value, str) else value)
+    if isinstance(value, str):
+        # The correction writer stores UTC ISO instants. Never truncate fractions.
+        if re.search(r"[.,]\d{7}", value):
+            raise ValueError
+        value = datetime.fromisoformat(value)
+    return utc(value)
 
 
 @dataclass(frozen=True)
@@ -101,6 +108,15 @@ class Terms:
     @property
     def critical(self):
         return self.severity == SeverityLevel.CRITICAL and self.kind == ComplaintType.IMPROVEMENT
+
+    def validate_policy(self, policies, created):
+        if self.policy is None:
+            return
+        policy = policies[self.policy]
+        if (policy.severity != self.severity or policy.complaint_type != self.kind
+                or self.response != created + timedelta(minutes=policy.response_time_minutes)
+                or self.due != created + timedelta(minutes=policy.resolution_time_minutes)):
+            raise ValueError
 
     @classmethod
     def parse(cls, fields, created):
@@ -121,6 +137,7 @@ def _assessments(ticket, events, created):
     # snapshot, checking continuity before using either side of a reassessment.
     values = {key: getattr(ticket, key) for key in FIELDS}
     terms = Terms.parse(values, created)
+    category = getattr(ticket, "category_id", None)
     changes = {}
     for event in reversed(events):
         if event.event_type != "CORRECTION":
@@ -128,16 +145,24 @@ def _assessments(ticket, events, created):
         before, after = event.previous_values, event.new_values
         if not isinstance(before, dict) or not isinstance(after, dict) or before.keys() != after.keys():
             raise ValueError
+        if "category_id" in before:
+            if after["category_id"] != (str(category) if category else None):
+                raise ValueError
+            category = UUID(str(before["category_id"])) if before["category_id"] is not None else None
         keys = FIELDS.intersection(before)
         if not keys:
             continue
         legacy = event.evidence_version == 1
         required = FIELDS - {"complaint_type", "severity"} if legacy else FIELDS
-        if not required <= keys or Terms.parse(values | after, created) != terms:
+        if (not required <= keys or Terms.parse(values | after, created) != terms
+                or not legacy and terms.policy is not None and terms.kind is None):
             raise ValueError
         changes[event.id] = terms
         values.update(before)
-        terms = Terms.parse(values, created)
+        prior = Terms.parse(values, created)
+        if prior == terms:
+            raise ValueError
+        terms = prior
     changes[events[0].id] = terms
     return changes
 
@@ -191,12 +216,14 @@ class _Obligation:
         self.advance(at)
         if event.event_type == "FINAL_DEADLINE":
             target = utc(event.final_due_at)
-            if event.role != RoleCode.HOTEL_MANAGER or target <= at:
+            if event.role != RoleCode.HOTEL_MANAGER or target <= at or target == self.target:
                 raise ValueError
             self.established = self.established or at
             self.original = self.original or target
             self.target, self.deadline_id = target, event.id
         elif event.event_type == "ACTION_PLAN":
+            if self.target is None:
+                raise ValueError
             self.action = self.action or at
             self.required = self.required or at
         elif event.new_status == Status.PENDING_APPROVAL:
@@ -205,6 +232,8 @@ class _Obligation:
             if self.proposal is None:
                 raise ValueError
             if event.decision == "APPROVE":
+                if self.required is not None and self.target is None:
+                    raise ValueError
                 self.action = self.action or self.proposal
                 self.closed_at = at
             self.proposal = None
@@ -218,7 +247,8 @@ class _Obligation:
     def view(self, now, status, response):
         self.advance(now)
         action = self.action or self.proposal
-        missed = now >= self.boundary and (action is None or action > self.boundary)
+        # An action at equality is timely even if a scan gets the lock first.
+        missed = now > self.boundary and (action is None or action > self.boundary)
         if action is None:
             outcome = "MISSED" if missed else "OPEN"
         elif missed:
@@ -287,6 +317,10 @@ class _Timeline:
         self.score(at)
 
     def apply(self, event, at):
+        if event.event_type == "ACTION_PLAN" and self.status not in ACTIONABLE:
+            raise ValueError
+        if event.event_type == "FINAL_DEADLINE" and self.status not in (*ACTIONABLE, Status.PENDING_APPROVAL):
+            raise ValueError
         if event.event_type == "STATUS":
             if event.previous_status != self.status:
                 raise ValueError
@@ -294,9 +328,13 @@ class _Timeline:
             if self.status is not None and (self.status, new) not in EDGES_ALLOWED:
                 raise ValueError
             if self.status == Status.PENDING_APPROVAL:
-                if event.submission_event_id != self.submission:
+                decisions = ("APPROVE",) if new == Status.RESOLVED else ("REJECT", "WITHDRAW")
+                if (not self.submission or event.submission_event_id != self.submission
+                        or event.decision not in decisions):
                     raise ValueError
                 self.submission = None
+            elif event.submission_event_id is not None or event.decision is not None:
+                raise ValueError
             if new == Status.PENDING_APPROVAL:
                 self.submission = event.id
             elif new == Status.IN_PROGRESS:
@@ -309,7 +347,7 @@ class _Timeline:
         elif event.event_type in ("FINAL_DEADLINE", "ACTION_PLAN"):
             raise ValueError
 
-    def result(self, now, terms):
+    def result(self, now, terms, evidence=None):
         running = self.status in ACTIONABLE
         elapsed = now - self.created
         excluded = elapsed - self.staff
@@ -330,11 +368,11 @@ class _Timeline:
             critical,
         )
         return Evaluation(timing, self.assessment, self.critical.source if critical else None,
-                          self.critical.deadline_id if critical else None)
+                          self.critical.deadline_id if critical else None, evidence)
 
 
-def calculate(ticket, events, instant: datetime) -> Evaluation:
-    """Evaluate a complete ordered ledger at T. Missing or contradictory evidence is unavailable."""
+def calculate(ticket, events, instant: datetime, *, live=False, policies=None) -> Evaluation:
+    """Replay through T, validating the complete ledger, including any historical suffix."""
     now = utc(instant)
     try:
         created = utc(ticket.created_at)
@@ -342,32 +380,40 @@ def calculate(ticket, events, instant: datetime) -> Evaluation:
                 or events[0].new_status != Status.OPEN
                 or utc(events[0].created_at) != created):
             return Evaluation(None)
-        # Validate even the suffix used to recover earlier terms for an as-of read.
-        previous = created
-        for number, event in enumerate(events, 1):
-            at = utc(event.created_at)
-            if at < previous or number != event.event_number:
-                return Evaluation(None)
-            previous = at
         changes = _assessments(ticket, events, created)
+        if live and policies is None:
+            raise ValueError
+        if policies is not None:
+            for terms in changes.values():
+                terms.validate_policy(policies, created)
+        evidence = inspect_history(ticket, events, changes) if live else None
         timeline = _Timeline(created)
         last = created
-        for event in events:
+        past = None
+        for number, event in enumerate(events, 1):
             at = utc(event.created_at)
-            if at > now:
-                break
+            if at < last or number != event.event_number:
+                return Evaluation(None)
+            if at > now and past is None:
+                timeline.advance(last, now)
+                past = timeline.result(now, terms)
+                last = now
             timeline.advance(last, at)
             if event.id in changes:
                 terms = changes[event.id]
                 timeline.assess(event.id, terms, at)
             timeline.apply(event, at)
             last = at
-        else:
-            resolved = created + timeline.closures[-1] if timeline.status == Status.RESOLVED else None
-            if (timeline.status != ticket.status or timeline.first != ticket.first_response_at
-                    or resolved != ticket.resolved_at):
-                return Evaluation(None)
+        resolved = created + timeline.closures[-1] if timeline.status == Status.RESOLVED else None
+        if (timeline.status != ticket.status or timeline.first != _instant(ticket.first_response_at)
+                or resolved != _instant(ticket.resolved_at)):
+            return Evaluation(None)
+        if live and past is not None:
+            # Keep validated snapshot references for display, never mix them with past timing.
+            return Evaluation(None, evidence=evidence)
+        if past is not None:
+            return past
         timeline.advance(last, now)
-        return timeline.result(now, terms)
+        return timeline.result(now, terms, evidence)
     except (KeyError, ValueError, TypeError, OverflowError):
         return Evaluation(None)

@@ -3,10 +3,13 @@
 import unittest
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from app.business.errors import AccessDenied, Conflict, InvalidInput
 from app.business.lifecycle_rules import Evidence, transition
-from app.business.lifecycle_schemas import Cancellation, Deadline, Decision, Reasoned, ReturnDecision, Solution
+from app.business.lifecycle_schemas import (
+    ActionPlan, Cancellation, Deadline, Decision, Reasoned, ReturnDecision, Solution,
+)
 from app.business.policies import Actor, ComplaintScope, RoleCode
 from app.models import Complaint
 from app.models.enums import ComplaintStatus
@@ -78,6 +81,24 @@ class LifecycleRules(unittest.TestCase):
         ):
             with self.subTest(schema=schema), self.assertRaises(InvalidInput):
                 schema.parse(self.data | fields)
+
+    def test_deadline_and_paired_action_require_exact_aware_timestamps(self):
+        zone = ZoneInfo("America/New_York")
+        for schema, fields in ((Deadline, {}), (ActionPlan, dict(interim_measure="Cover", action_plan="Fix"))):
+            data = self.data | fields | dict(reason="Plan")
+            for stamp in (1893456000, 1893456000.5, True, "1893456000", b"2030-01-01T00:00:00Z",
+                          "2030-01-01T00:00:00.1234569Z", "2030-01-01T00:00:00,1234567+03:00",
+                          "2030-01-01T00:00:00", datetime(2030, 1, 1),
+                          datetime(2026, 3, 8, 2, 30, tzinfo=zone), "0001-01-01T00:00:00+01:00"):
+                with self.subTest(schema=schema, stamp=stamp), self.assertRaises(InvalidInput):
+                    schema.parse(data | dict(final_due_at=stamp))
+            expected = datetime(2030, 1, 1, microsecond=123456, tzinfo=UTC)
+            for stamp in (expected, "2030-01-01T00:00:00.123456Z", "2030-01-01T03:00:00.123456+03:00"):
+                self.assertEqual(schema.parse(data | dict(final_due_at=stamp)).final_due_at, expected)
+            for fold in (0, 1):
+                local = datetime(2026, 11, 1, 1, 30, tzinfo=zone, fold=fold)
+                value = schema.parse(data | dict(final_due_at=local)).final_due_at
+                self.assertEqual(value, local.astimezone(UTC))
 
     def test_deadline_boundary_and_interim_action(self):
         start = datetime.now(UTC)

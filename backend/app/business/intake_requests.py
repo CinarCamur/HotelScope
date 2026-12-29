@@ -2,22 +2,19 @@
 
 import hashlib
 import json
-import re
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Self
 from uuid import UUID
 
 from pydantic import (
-    AfterValidator, AwareDatetime, Field, StringConstraints,
-    UUID4, field_validator, model_validator,
+    AfterValidator, Field, StringConstraints, UUID4, model_validator,
 )
 
 from app.models.enums import ComplaintType, SeverityLevel, StayStatus
 
 from .errors import Conflict
 from .policies import Actor
-from .schemas import DomainInput, Lookup, ReviewLookup, Text, nonblank
+from .schemas import DomainInput, Lookup, ReviewLookup, Text, Timestamp, nonblank
 
 Location = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120),
                      AfterValidator(nonblank)]
@@ -54,25 +51,8 @@ class SubmitReview(Lookup):
         pattern=r"^[A-Za-z]{2,3}(-[A-Za-z]{4})?(-([A-Za-z]{2}|[0-9]{3}))?"
                 r"(-([A-Za-z0-9]{5,8}|[0-9][A-Za-z0-9]{3}))*$",
     )
-    reviewed_at: AwareDatetime | None = None
+    reviewed_at: Timestamp | None = None
     complaints: tuple[ManualComplaint, ...] = ()
-
-    @field_validator("reviewed_at", mode="before")
-    @classmethod
-    def require_timestamp(cls, value):
-        if value is not None and not isinstance(value, (str, datetime)):
-            raise ValueError("Expected an aware timestamp")
-        if isinstance(value, str) and (":" not in value or re.search(r"[.,]\d{7}", value)):
-            raise ValueError("Expected a timestamp with at most microsecond precision")
-        return value
-
-    @field_validator("reviewed_at")
-    @classmethod
-    def as_utc(cls, value):
-        try:
-            return value.astimezone(UTC) if value is not None else None
-        except OverflowError:
-            raise ValueError("Timestamp out of range") from None
 
     @model_validator(mode="after")
     def check_submission(self) -> Self:

@@ -2,11 +2,11 @@
 
 from typing import Self
 
-from pydantic import AwareDatetime, Field, StrictBool, UUID4, model_validator
+from pydantic import Field, StrictBool, UUID4, model_validator
 
 from app.models.enums import CancellationCode
 
-from .schemas import ComplaintLookup, Lookup, Text
+from .schemas import ComplaintLookup, Lookup, Text, Timestamp
 
 
 class Transition(ComplaintLookup):
@@ -42,13 +42,13 @@ class Cancellation(Reasoned):
 
 
 class Deadline(Reasoned):
-    final_due_at: AwareDatetime
+    final_due_at: Timestamp
 
 
 class ActionPlan(Reasoned):
     interim_measure: Text = Field(repr=False)
     action_plan: Text = Field(repr=False)
-    final_due_at: AwareDatetime | None = None
+    final_due_at: Timestamp | None = None
 
 
 class Deactivation(Lookup):

@@ -153,6 +153,28 @@ class DiscussionTests(DiscussionFixture):
         self.db.refresh(row)
         self.assertEqual(row.deleted_by, self.manager.id)
 
+    async def test_hidden_note_restore_after_transfers_and_membership_replacements(self):
+        note = await self.ping_staff()
+        key = self.target(note)
+        await self.private.hide(key)
+        await self.transfer(self.other)
+        self.close_membership(self.staff)
+        self.close_membership(self.lead)
+        author = self.member("DEPARTMENT_MANAGER", self.team, user_id=self.lead.user_id)
+        recipient = self.member("STAFF", self.team, user_id=self.staff.user_id)
+        self.db.commit()
+        await self.transfer(self.team)
+        await self.transfer(self.other)
+        await self.private.restore(key)
+        with self.assertRaises(NotFound):
+            await notes(self.other_lead).detail(key)
+        await self.transfer(self.team)
+        self.assertEqual((await notes(recipient).detail(key)).content, note.content)
+        with self.assertRaises(AccessDenied):
+            await notes(author).edit(self.edit(note, content="Attempt"))
+        self.assertEqual(await inbox(recipient).unread_count(self.site), 0)
+        self.assertEqual(self.count(m.ComplaintMention), 1)
+
     async def test_ineligible_targets_are_indistinguishable_and_atomic(self):
         inactive = self.member("STAFF", self.team)
         self.close_membership(inactive)

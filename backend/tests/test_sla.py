@@ -204,6 +204,39 @@ class TimeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 calculate(ticket, case.rows, end.replace(tzinfo=None))
 
+    def test_r16_completed_local_snapshots_equal_utc_in_both_folds(self):
+        zone = ZoneInfo("America/New_York")
+        for fold in (0, 1):
+            local = datetime(2026, 11, 1, 1, 30, 0, 123456, tzinfo=zone, fold=fold)
+            first = local.astimezone(UTC)
+            end = first + TICK
+            created = first - MIN
+            case = Ledger(**terms(None, None, "LOW"))
+            case.move(1, "IN_PROGRESS")
+            case.move(2, "RESOLVED")
+            for event, at in zip(case.rows, (created, first, end)):
+                event.created_at = at.astimezone(zone)
+            ticket = SimpleNamespace(created_at=created, status="RESOLVED", first_response_at=first,
+                                     resolved_at=end, **case.snapshot)
+            expected = calculate(ticket, case.rows, end).timing
+            self.assertEqual((expected.first_response, expected.staff), (MIN, MIN + TICK))
+            ticket.first_response_at, ticket.resolved_at = local, end.astimezone(zone)
+            self.assertEqual(calculate(ticket, case.rows, ticket.resolved_at).timing, expected)
+            ticket.first_response_at = local.replace(fold=1 - fold)
+            self.assertIsNone(calculate(ticket, case.rows, end).timing)
+
+    def test_r17_replay_validates_future_decision_reference_and_snapshot(self):
+        case = Ledger()
+        case.move(1, "IN_PROGRESS")
+        case.move(2, "PENDING_APPROVAL")
+        case.move(4, "RESOLVED", "APPROVE")
+        self.assertEqual(case.view(3).approval, MIN)
+        case.rows[-1].submission_event_id = uuid4()
+        self.assertIsNone(case.view(3))
+        case.rows[-1].submission_event_id = case.proposal
+        case.resolved += TICK
+        self.assertIsNone(case.view(3))
+
     def test_provisional_credit_loss_and_alternate_mitigation(self):
         for decision in ("WITHDRAW", "REJECT"):
             for interim in (False, True):

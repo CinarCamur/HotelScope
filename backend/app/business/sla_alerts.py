@@ -2,14 +2,18 @@
 
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import case, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from app.models import Complaint, ComplaintHistory, HotelMembership, Notification, Role
+from app.models import (
+    Complaint, ComplaintAssignmentHistory, ComplaintHistory, HotelMembership, Notification, Role, SLAPolicy,
+)
 from app.models.enums import ComplaintStatus
 
 from .errors import Conflict
@@ -20,25 +24,65 @@ from .sla import Evaluation, calculate, reached_level
 logger = logging.getLogger(__name__)
 
 
-async def ledgers(session: AsyncSession, hotel_id: UUID, versions: dict):
-    """Read only immutable timing evidence through the authorized snapshot's event number."""
-    h = ComplaintHistory
+@dataclass
+class Ledger:
+    events: list
+    policies: dict
+
+    def evaluate(self, ticket, instant):
+        return calculate(ticket, self.events, instant, live=True, policies=self.policies)
+
+
+async def ledgers(session: AsyncSession, hotel_id: UUID, tickets: dict):
+    """Batch authorized versions and their original policy IDs, including retired versions."""
+    if not tickets:
+        return {}
+    h, assignment = ComplaintHistory, ComplaintAssignmentHistory
+    proposal = aliased(h)
+    versions = {key: getattr(row, "event_number", None) for key, row in tickets.items()}
     query = (
         select(h.hotel_id, h.complaint_id, h.id, h.event_number, h.event_type, h.evidence_version, h.created_at,
                h.previous_status, h.new_status, h.decision, h.submission_event_id, h.final_due_at,
-               Role.code.label("role"),
+               h.changed_by, Role.code.label("role"), HotelMembership.user_id,
+               HotelMembership.department_id.label("actor_department"),
+               HotelMembership.joined_at, HotelMembership.deactivated_at,
+               assignment.id.label("detail_id"), assignment.previous_department_id,
+               assignment.previous_assignee_id, assignment.new_department_id, assignment.new_assignee_id,
+               h.resolution_note.is_not_distinct_from(proposal.submitted_solution).label("matches_proposal"),
                (h.previous_values - "title" - "description").label("previous_values"),
                (h.new_values - "title" - "description").label("new_values"))
         .select_from(h).outerjoin(h.actor).outerjoin(HotelMembership.role)
+        .outerjoin(h.assignment).outerjoin(proposal, h.submission_event.of_type(proposal))
         .where(h.hotel_id == hotel_id, h.complaint_id.in_(versions))
         .order_by(h.complaint_id, h.event_number)
     )
     if all(number is not None for number in versions.values()):
         query = query.where(h.event_number <= case(versions, value=h.complaint_id))
+    else:
+        # Locked command snapshots cannot change between this read and the write.
+        query = query.join(h.complaint).add_columns(
+            h.resolution_note.is_not_distinct_from(Complaint.resolution_note).label("matches_resolution")
+        )
     result = defaultdict(list)
+    ids = {row.sla_policy_id for row in tickets.values() if row.sla_policy_id}
     for event in await session.execute(query):
         result[event.complaint_id].append(event)
-    return result
+        for fields in (event.previous_values, event.new_values):
+            if fields and fields.get("sla_policy_id") is not None:
+                try:
+                    ids.add(UUID(str(fields["sla_policy_id"])))
+                except ValueError:
+                    # Parsing the event will reject just this ledger, not the page.
+                    pass
+    policies = {}
+    if ids:
+        policy = SLAPolicy
+        rows = await session.execute(select(
+            policy.id, policy.severity, policy.complaint_type,
+            policy.response_time_minutes, policy.resolution_time_minutes,
+        ).where(policy.hotel_id == hotel_id, policy.id.in_(ids)))
+        policies = {row.id: row for row in rows}
+    return {key: Ledger(result[key], policies) for key in tickets}
 
 
 def thresholds(staff: timedelta, budget: timedelta, owner: set, team: set, hotel: set,
@@ -83,15 +127,18 @@ async def _thresholds(session, ticket, source, instant, reached):
 async def evaluate_locked(
     session: AsyncSession, ticket: Complaint, instant: datetime, *,
     completing: bool = False, strict: bool = True, outgoing_staff_only: bool = False,
+    deliver: bool = True, ledger: Ledger | None = None,
 ) -> Evaluation:
     """Caller holds hotel, review and complaint locks. No notification can grant access."""
-    history = (await ledgers(session, ticket.hotel_id, {ticket.id: None}))[ticket.id]
-    result = calculate(ticket, history, instant)
-    if not history or history[-1].created_at > instant or result.timing is None:
+    if ledger is None:
+        ledger = (await ledgers(session, ticket.hotel_id, {ticket.id: ticket}))[ticket.id]
+    result = ledger.evaluate(ticket, instant)
+    if result.timing is None:
+        logger.warning("SLA evidence unavailable for complaint %s", ticket.id)
         if strict:
             raise Conflict()
         return Evaluation(None)
-    if ticket.status not in (*ACTIONABLE, ComplaintStatus.PENDING_APPROVAL):
+    if not deliver or ticket.status not in (*ACTIONABLE, ComplaintStatus.PENDING_APPROVAL):
         return result
     timing = result.timing
     critical = timing.critical
@@ -114,7 +161,7 @@ async def evaluate_locked(
     )).all()
     hotel = {member for member, role in recipients if role == RoleCode.HOTEL_MANAGER}
     if alerts:
-        sources = {event.id: event for event in history}
+        sources = {event.id: event for event in ledger.events}
         for kind, source in alerts:
             await _deliver(session, ticket, sources[source], kind, hotel, instant=instant)
     if warn:

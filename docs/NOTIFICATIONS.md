@@ -21,8 +21,8 @@ Resolve recipients from active memberships under the hotel lock. Apply [current 
 | CRITICAL | Initial OPEN or correction entering CRITICAL → department and hotel managers immediately |
 | IMPROVEMENT | Entering Critical Improvement while already CRITICAL → department and hotel managers immediately |
 | FROZEN | Pending submission without an eligible owner after disablement or without an independent approver → hotel managers for review |
-| ACTION_MISSED | Critical Improvement assessment → hotel managers once the 24-hour action has failed, including loss of provisional credit |
-| DEADLINE_REQUIRED | Critical Improvement assessment → hotel managers when required final deadline is absent. Approval remains blocked until recorded |
+| ACTION_MISSED | Critical Improvement assessment → hotel managers strictly after the 24-hour boundary without timely credit, including on loss of provisional credit |
+| DEADLINE_REQUIRED | Critical Improvement assessment → hotel managers as soon as a required final deadline is absent, including at exactly 24 hours. Approval remains blocked until recorded |
 | FINAL_MISSED | Applicable FINAL_DEADLINE event → hotel managers when approved closure is late or still missing after target |
 | THRESHOLD | Ordinary staff-budget assessment → recipients below |
 
@@ -41,6 +41,8 @@ Use exact [staff time and budget](SLA.md#measurement-contract). A threshold p is
 | 150% | Hotel managers again |
 
 For late classification apply the original creation base immediately. Suppress new staff warnings while pending, resolved, cancelled, hidden or unmeasured. Preserve prior notices and breach evidence. On a pause or closure evaluate the outgoing running interval at the transition instant before switching state. Skip a just-reached 100% warning on exact on-time completion. Resume uses consumed time, never a fresh budget. Absolute Critical Improvement obligations continue during approval.
+
+At first deadline entry, evaluate the resulting state. Preserve earlier deliveries and [late establishment evidence](SLA.md#critical-improvement). Do not backfill a DEADLINE_REQUIRED task for a target already recorded. An outstanding missed action still triggers delivery. Before a revision, check the expiring target for a missed final deadline.
 
 ## Delivery identity
 

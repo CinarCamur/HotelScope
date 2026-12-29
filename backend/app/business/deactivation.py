@@ -1,5 +1,7 @@
 """Hotel-local eligibility changes affecting live and frozen work."""
 
+import logging
+
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import DBAPIError
 
@@ -9,11 +11,13 @@ from app.models.enums import ComplaintStatus as Status
 from .actors import IdentityProvider, principal_id, resolve_actor
 from .errors import AccessDenied, BusinessError, Conflict, NotFound
 from .events import active_members, notify_pending
-from .lifecycle import read_evidence, repair_links
+from .lifecycle import repair_links
 from .lifecycle_schemas import Deactivation, Retirement
 from .policies import ACTIONABLE, RoleCode
 from .sessions import sessions
-from .sla_alerts import evaluate_locked
+from .sla_alerts import evaluate_locked, ledgers
+
+logger = logging.getLogger(__name__)
 
 
 class DeactivationService:
@@ -97,16 +101,30 @@ async def _deactivate(session, actor, request, locked_user):
     )).all()
     instant = await session.scalar(select(func.clock_timestamp()))
     pending = []
+    history = await ledgers(session, actor.hotel_id, {ticket.id: ticket for ticket in tickets})
+    deferred = set()
     for ticket in tickets:
         disabled_owner = ticket.assigned_to == member.id
+        if not disabled_owner and ticket.status != Status.PENDING_APPROVAL:
+            continue
         if ticket.status == Status.PENDING_APPROVAL and disabled_owner and not request.emergency:
             raise Conflict()
+        # Decide before writing anything to this ticket. Only an evidence failure
+        # can defer cleanup. Database and required delivery failures still abort.
+        result = history[ticket.id].evaluate(ticket, instant)
+        if result.timing is None:
+            if not request.emergency:
+                raise Conflict()
+            deferred.add(ticket.id)
+            logger.warning("Emergency cleanup requires manager review for complaint %s", ticket.id)
+            continue
+        evidence = result.evidence
         if ticket.status == Status.PENDING_APPROVAL:
-            evidence, _ = await read_evidence(session, ticket)
             pending.append((ticket, evidence))
-        elif disabled_owner:
-            _, number = await read_evidence(session, ticket)
-            await repair_links(session, actor, ticket, instant, number, request.reason, clear_owner=True)
+        else:
+            await repair_links(session, actor, ticket, instant, evidence.event_number,
+                               request.reason, clear_owner=True)
+            del history[ticket.id]  # Re-read the appended repair for escalation.
 
     await session.execute(
         update(HotelMembership).where(HotelMembership.hotel_id == actor.hotel_id,
@@ -118,7 +136,8 @@ async def _deactivate(session, actor, request, locked_user):
         await notify_pending(session, ticket, evidence.submission, evidence.submitter_user,
                              instant=instant)
     for ticket in tickets:
-        await evaluate_locked(session, ticket, instant, strict=False)
+        if ticket.id not in deferred:
+            await evaluate_locked(session, ticket, instant, strict=False, ledger=history.get(ticket.id))
 
 
 async def _retire(session, request):

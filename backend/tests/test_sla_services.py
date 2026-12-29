@@ -95,6 +95,129 @@ class SlaServices(BusinessFixture):
         method = self.manage.revise_deadline if revision else self.manage.establish_deadline
         return await method(self.request(reason="Supplier schedule", final_due_at=self.base + minute * MIN))
 
+    async def test_r07_contradictory_current_policy_limits_suppress_warnings(self):
+        for field, offset in (("due_at", 100 * MIN), ("due_at", -10 * MIN), ("response_due_at", TICK)):
+            self.at(0)
+            await self.create()
+            row = self.current()
+            setattr(row, field, getattr(row, field) + offset)
+            self.db.commit()
+            self.at(120)
+            self.assertIsNone((await self.detail()).sla)
+            with self.assertLogs(sla_alerts.logger, level="WARNING"):
+                self.assertEqual(await job._candidate(*self.candidate), "unavailable")
+            with self.assertRaises(Conflict):
+                await self.manage.start(self.request())
+            self.assertFalse(self.alerts())
+
+    async def test_r08_future_event_unavailable_in_live_reads_and_job(self):
+        await self.create()
+        self.at(120)
+        await self.manage.start(self.request())
+        before = self.alerts()
+        self.at(80)
+        page = await self.read.queue(self.site)
+        self.assertIsNone(next(item for item in page.items if item.complaint_id == self.key).sla)
+        self.assertIsNone((await self.detail()).sla)
+        self.assertEqual(await job._candidate(*self.candidate), "unavailable")
+        with self.assertRaises(Conflict):
+            await self.manage.resolve(self.request(solution="Premature"))
+        self.assertCountEqual(self.alerts(), before)
+        self.at(120)
+        self.assertEqual((await self.detail()).sla.first_response, 120 * MIN)
+
+    async def test_r09_scan_then_submission_at_boundary(self):
+        await self.critical()
+        self.at(1440)
+        await job._candidate(*self.candidate)
+        self.assertFalse(self.alerts("ACTION_MISSED"))
+        self.assertEqual(len(self.alerts("DEADLINE_REQUIRED")), 1)
+        await self.employee.submit(self.request(solution="Repair"))
+        self.at(1440, TICK)
+        await job._candidate(*self.candidate)
+        self.assertEqual((await self.detail()).sla.critical.action_outcome, "PROVISIONAL")
+        self.assertFalse(self.alerts("ACTION_MISSED"))
+        await self.leader.reject(self.request(submission_event_id=(await self.detail()).submission_event_id,
+                                              reason="Redo"))
+        await job._candidate(*self.candidate)
+        self.assertEqual(len(self.alerts("ACTION_MISSED")), 1)
+
+    async def test_r10_scan_then_interim_at_boundary(self):
+        await self.critical()
+        self.at(1440)
+        await job._candidate(*self.candidate)
+        await self.manage.record_action(self.request(reason="Safety", interim_measure="Cover",
+                                                      action_plan="Repair", final_due_at=self.base + 1500 * MIN))
+        self.at(1440, TICK)
+        await job._candidate(*self.candidate)
+        view = (await self.detail()).sla.critical
+        self.assertEqual(view.action_outcome, "CONFIRMED")
+        self.assertFalse(view.establishment_late or view.action_missed or view.deadline_missing)
+        self.assertFalse(self.alerts("ACTION_MISSED"))
+        self.assertEqual(len(self.alerts("DEADLINE_REQUIRED")), 1)
+
+    async def test_r11_late_first_target_suppresses_obsolete_task_only(self):
+        for submitted in (True, False):
+            self.at(0)
+            await self.critical()
+            if submitted:
+                await self.employee.submit(self.request(solution="Permanent"))
+            self.at(1440, TICK)
+            await self.deadline(1500)
+            await job._candidate(*self.candidate)
+            if submitted:
+                await self.manage.approve(self.request(submission_event_id=(await self.detail()).submission_event_id))
+            outcome = (await self.detail()).sla.critical
+            self.assertTrue(outcome.establishment_late)
+            self.assertEqual(outcome.established_at - outcome.required_at, TICK)
+            self.assertFalse(self.alerts("DEADLINE_REQUIRED"))
+            self.assertEqual(len(self.alerts("ACTION_MISSED")), int(not submitted))
+
+    async def test_r15_repeated_critical_cycles_retain_original_action_and_breaches(self):
+        await self.critical()
+        await self.deadline(100)
+        for i, minute in enumerate((20, 150, 1600)):
+            self.at(minute)
+            if i:
+                await self.manage.reopen(self.request(reason="Recurrence"))
+                await self.deadline(minute + 50, revision=True)
+                await self.employee.start(self.request())
+            await self.employee.submit(self.request(solution="Repair"))
+            await self.manage.approve(self.request(submission_event_id=(await self.detail()).submission_event_id))
+        timing = (await self.detail()).sla
+        outcome = timing.critical
+        self.assertEqual(len(timing.closure_durations), 3)
+        self.assertEqual(outcome.action_at, self.base + 20 * MIN)
+        self.assertEqual(outcome.original_due_at, self.base + 100 * MIN)
+        self.assertEqual(outcome.final_due_at, self.base + 1650 * MIN)
+        self.assertTrue(outcome.final_ever_breached)
+        self.assertEqual((outcome.original_outcome, outcome.final_outcome), ("LATE", "ON_TIME"))
+        self.assertEqual(len(self.alerts("FINAL_MISSED")), 2)
+        self.assertFalse(self.alerts("ACTION_MISSED"))
+
+    async def test_r18_return_to_policy_has_new_assessment_and_delivery(self):
+        await self.create()
+        self.at(90)
+        await job._candidate(*self.candidate)
+        expected = [self.current().history[0].id]
+        for _ in range(2):
+            for severity in ("MEDIUM", "LOW"):
+                await self.change.classify(self.request(reason="Correct", severity=severity))
+            self.assertEqual(self.current().sla_policy_id, self.original)
+            expected.append(self.current().history[-1].id)
+            await job._candidate(*self.candidate)
+        self.assertEqual(len(set(expected)), 3)
+        self.assertCountEqual(self.alerts(), [(self.lead.id, 90, source) for source in expected])
+
+    async def test_invalid_revision_does_not_advance_version(self):
+        await self.critical()
+        await self.deadline(1500)
+        prior = self.request(reason="Revise")
+        for value in (1893456000, "1893456000", "2035-01-01T00:00:00.1234567Z"):
+            with self.assertRaises(InvalidInput):
+                await self.manage.revise_deadline(prior | dict(final_due_at=value))
+        self.assertEqual(self.request(reason="Revise"), prior)
+
     async def test_prospective_policy_change_and_explicit_reassessment(self):
         await self.create()
         self.at(11)
@@ -350,6 +473,142 @@ class SlaServices(BusinessFixture):
         with self.assertLogs("app.business.sla_alerts", level="WARNING"):
             await job.run_batch()
         self.assertEqual(len(self.alerts()), 1)
+
+    async def test_full_queue_and_manager_deactivation_batch_long_ledgers(self):
+        other = self.member("HOTEL_MANAGER")
+        ids = [uuid4() for _ in range(100)]
+        self.db.execute(sa.insert(m.Complaint), [dict(
+            **self.site, id=key, review_id=self.review.id, title="Synthetic", description="Test",
+            created_by=self.manager.id, manual_request_version=2, manual_request_key=uuid4(),
+            manual_request_hash=bytes(32), is_intake=False, severity="LOW", complaint_type="OPERATIONAL",
+            created_at=self.base, updated_at=self.base, sla_policy_id=self.original,
+            response_due_at=self.base + 10 * MIN,
+            due_at=self.base + 100 * MIN,
+        ) for key in ids])
+        events = []
+        for key in ids:
+            for number in range(1, 42):
+                cancelled = number % 2 == 0
+                events.append(dict(
+                    **self.site, complaint_id=key, event_number=number, event_type="STATUS",
+                    previous_status=None if number == 1 else ("OPEN" if cancelled else "CANCELLED"),
+                    new_status="CANCELLED" if cancelled else "OPEN", reason="Verify",
+                    cancellation_code="OTHER" if cancelled else None, changed_by=self.manager.id,
+                    created_at=self.base + number * TICK - TICK,
+                ))
+        self.db.execute(sa.insert(m.ComplaintHistory).execution_options(render_nulls=True), events)
+        self.db.commit()
+        self.at(1)
+        counts = []
+
+        def count_reads(conn, cursor, statement, *args):
+            counts.append(("FROM complaint_history" in statement, "FROM sla_policies" in statement))
+
+        engine = job.business_engine.sync_engine
+        sa.event.listen(engine, "before_cursor_execute", count_reads)
+        try:
+            page = await service(queues.QueueService, self.manager).queue(self.site | dict(limit=100))
+            self.assertEqual({item.complaint_id for item in page.items}, set(ids))
+            self.assertTrue(all(item.sla.cancelled == 20 * TICK for item in page.items))
+            self.assertEqual(sum(policy for _, policy in counts), 1)
+            counts.clear()
+            await self.admin.deactivate_membership(self.site | dict(membership_id=other.id, reason="Leave"))
+            self.assertEqual(sum(history for history, _ in counts), 1)
+            self.assertEqual(sum(policy for _, policy in counts), 1)
+            self.assertLess(len(counts), 20)
+        finally:
+            sa.event.remove(engine, "before_cursor_execute", count_reads)
+
+    async def test_repeatedly_skipped_candidate_recovers_on_next_sweep(self):
+        await self.create()
+        self.at(90)
+        self.db.scalar(sa.select(m.Complaint).where(m.Complaint.id == self.key).with_for_update())
+        for _ in range(3):
+            batch = await job.run_batch()
+            self.assertEqual((batch.skipped, batch.failed), (1, 0))
+            self.assertFalse(self.alerts())
+        self.db.commit()
+        self.assertEqual(await job.sweep(), 0)
+        self.assertEqual(len(self.alerts()), 1)
+
+    async def test_candidate_statement_timeout_rolls_back_and_page_continues(self):
+        first, second = sorted([await self.create(), await self.create()])
+        self.at(90)
+        original = job.evaluate_locked
+
+        async def timeout(session, ticket, *args, **kwargs):
+            result = await original(session, ticket, *args, **kwargs)
+            if ticket.id == first:
+                await session.execute(sa.text("SET LOCAL statement_timeout = '50ms'"))
+                await session.execute(sa.text("SELECT pg_sleep(2)"))
+            return result
+
+        with patch.object(job, "evaluate_locked", timeout), self.assertLogs(job.logger, level="ERROR"):
+            batch = await job.run_batch()
+        self.assertEqual((batch.failed, batch.evaluated), (1, 1))
+        self.key = first
+        self.assertFalse(self.alerts())
+        self.key = second
+        self.assertEqual(len(self.alerts()), 1)
+
+    async def test_cancel_sweep_after_insert_rolls_back_and_releases_locks(self):
+        await self.create()
+        self.at(90)
+        entered = asyncio.Event()
+        original = job.evaluate_locked
+
+        async def hold(session, ticket, *args, **kwargs):
+            result = await original(session, ticket, *args, **kwargs)
+            if ticket.id == self.key:
+                entered.set()
+                await asyncio.Event().wait()
+            return result
+
+        async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+            with patch.object(job, "evaluate_locked", hold):
+                task = group.create_task(job.sweep())
+                await entered.wait()
+                task.cancel()
+        self.assertTrue(task.cancelled())
+        self.assertFalse(self.alerts())
+        self.assertEqual(await job._candidate(*self.candidate), "evaluated")
+        self.assertEqual(len(self.alerts()), 1)
+
+    async def test_loop_recovers_after_page_query_failure(self):
+        await self.create()
+        self.at(90)
+        original = job.run_batch
+        calls = []
+
+        async def fail_first(**kwargs):
+            calls.append(kwargs["after"])
+            if len(calls) == 1:
+                raise RuntimeError("Synthetic page failure")
+            return await original(**kwargs)
+
+        async def pause(_):
+            if len(calls) >= 2:
+                raise asyncio.CancelledError
+
+        with (patch.object(job, "run_batch", fail_first), patch.object(job, "asyncio", wraps=asyncio, sleep=pause),
+              self.assertLogs(job.logger, level="ERROR"), self.assertRaises(asyncio.CancelledError)):
+            await job._main(True, 100)
+        self.assertEqual(calls, [None, None])
+        self.assertEqual(len(self.alerts()), 1)
+
+    async def test_emergency_last_hotel_manager_has_no_fallback_authority(self):
+        await self.critical()
+        await self.admin.deactivate_membership(self.site | dict(
+            membership_id=self.manager.id, emergency=True, reason="Revoke"))
+        self.at(1441)
+        with self.assertLogs("app.business.events", level="WARNING"):
+            self.assertEqual(await job._candidate(*self.candidate), "evaluated")
+        self.assertTrue((await self.detail()).sla.critical.deadline_missing)
+        self.assertFalse(self.alerts("DEADLINE_REQUIRED"))
+        with self.assertRaises(AccessDenied):
+            await self.deadline(1800)
+        with self.assertRaises(AccessDenied):
+            await self.leader.establish_deadline(self.request(reason="Attempt", final_due_at=self.base + 1800 * MIN))
 
     async def test_concurrent_evaluators_skip_held_lock(self):
         await self.create()

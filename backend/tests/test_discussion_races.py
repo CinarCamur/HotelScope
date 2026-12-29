@@ -71,6 +71,31 @@ class DiscussionRaceTests(DiscussionFixture):
         self.assertEqual((await self.box.inbox(self.site)).items, (item,))
         self.assertEqual(self.count(m.ComplaintComment), 1)
 
+    async def test_cross_review_bulk_read_rechecks_all_after_one_transfer(self):
+        await self.ping_staff()
+        other = await self.create()
+        await notes(self.lead).add(self.ping | dict(complaint_id=other))
+        items = (await self.box.inbox(self.site)).items
+        self.assertEqual({item.complaint_id for item in items}, {self.key, other})
+        batch = self.site | dict(notification_ids=[item.notification_id for item in items])
+        original = work.notify_managers
+
+        async def loses():
+            with self.assertRaises(NotFound):
+                await self.box.mark_many_read(batch)
+
+        async def hold_transfer(session, *args):
+            await original(session, *args)
+            group.create_task(loses())
+            await self.wait_for_blocked(await session.scalar(sa.select(sa.func.pg_backend_pid())))
+
+        async with asyncio.timeout(15), asyncio.TaskGroup() as group:
+            with patch.object(work, "notify_managers", hold_transfer):
+                await self.transfer(self.other)
+        self.assertEqual(await self.box.unread_count(self.site), 1)
+        await self.transfer(self.team)
+        self.assertEqual(await self.box.unread_count(self.site), 2)
+
     async def test_actor_and_target_revalidated_after_hotel_lock(self):
         for member, error in ((self.staff, InvalidInput), (self.lead, AccessDenied)):
             self.db.scalar(sa.select(m.Hotel.id).where(m.Hotel.id == self.local.id).with_for_update())

@@ -16,7 +16,7 @@ from .classification import evidence, policy_snapshot, validate_route
 from .errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFound
 from .events import append_history, eligible_owners, notify_managers, notify_owner, update_snapshot
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
-from .queues import confirmed, event_number, linked_issue
+from .queues import event_number, linked_issue
 from .sessions import sessions
 from .sla_alerts import evaluate_locked
 from .work_schemas import Assignment, Change, ChangeReceipt, Classification, Routing
@@ -49,7 +49,7 @@ class WorkService:
             try:
                 async with sessions.begin() as session:
                     actor = await resolve_actor(session, self._identity, request.hotel_id)
-                    ticket, is_confirmed = await _lock(session, actor, request)
+                    ticket = await _lock(session, actor, request)
                     scope = ComplaintScope(ticket.hotel_id, ticket.department_id,
                                            ticket.assigned_to, ticket.status)
                     instant = await session.scalar(select(func.clock_timestamp()))
@@ -59,7 +59,9 @@ class WorkService:
                     elif isinstance(request, (Routing, Classification)):
                         if not scope.can_supervise(actor):
                             raise AccessDenied()
-                        number = await _classify(session, actor, ticket, request, instant, is_confirmed)
+                        prior = await evaluate_locked(session, ticket, instant, deliver=False)
+                        number = await _classify(session, actor, ticket, request, instant,
+                                                 prior.evidence.confirmed)
                     else:
                         if isinstance(request, Assignment):
                             if not scope.can_supervise(actor):
@@ -81,7 +83,7 @@ class WorkService:
                     raise BusinessError("Complaint update failed") from None
 
 
-async def _lock(session: AsyncSession, actor: Actor, request: Change) -> tuple[Complaint, bool]:
+async def _lock(session: AsyncSession, actor: Actor, request: Change) -> Complaint:
     visible = (*visible_complaint(actor), Complaint.id == request.complaint_id)
     parent = await session.scalar(
         select(Review.id).select_from(Complaint).join(Complaint.review)
@@ -103,15 +105,15 @@ async def _lock(session: AsyncSession, actor: Actor, request: Change) -> tuple[C
             raise NotFound()
 
     row = (await session.execute(
-        select(Complaint, event_number(), confirmed()).join(Complaint.review)
+        select(Complaint, event_number()).join(Complaint.review)
         .where(*visible, Complaint.review_id == parent).with_for_update(of=Complaint)
     )).one_or_none()
     if row is None:
         raise NotFound()
-    ticket, last, is_confirmed = row
+    ticket, last = row
     if ticket.status not in ACTIONABLE or last != request.expected_event_number:
         raise Conflict()
-    return ticket, is_confirmed
+    return ticket
 
 
 async def _assign(

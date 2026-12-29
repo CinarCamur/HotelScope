@@ -67,6 +67,7 @@ class QueueItem(ComplaintSummary):
     event_number: int
     submission_event_id: UUID | None
     frozen: bool
+    cleanup_required: bool
     first_response_at: datetime | None
     final_due_at: datetime | None
     created_at: datetime

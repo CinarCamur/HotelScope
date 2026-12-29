@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 240 discoverable tests, including 33 [discussion and inbox checks](#discussion-and-inbox-checks), 13 [clock](../backend/tests/test_sla.py), 19 [SLA service](../backend/tests/test_sla_services.py), 26 [lifecycle integration](../backend/tests/test_lifecycle.py), five [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 278 discoverable tests, including 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 16 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -82,8 +82,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 170 isolated tests. The five health tests use the configured
-database. The other 65 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 205 isolated tests. The five health tests use the configured
+database. The other 68 tests are offline, including in-memory upgrade and downgrade SQL
 generation. Neither opt-in migration module matches the discovery pattern.
 
 The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
@@ -123,9 +123,15 @@ downgrade leaves v1.3 intact. See [migration limitations](DATABASE.md#migration-
 
 ### Discussion and inbox checks
 
-Milestone 3.8 includes four [offline input tests](../backend/tests/test_discussion_inputs.py), 11 [note and mention scenarios](../backend/tests/test_discussion.py), nine [inbox scenarios](../backend/tests/test_inbox.py) and nine [race and rollback tests](../backend/tests/test_discussion_races.py). For focused verification use the backend block above and append `python -m unittest -v tests.test_discussion_inputs tests.test_discussion tests.test_inbox tests.test_discussion_races` to its test command. Use a new disposable project for the full run.
+The discussion and inbox suite includes four [offline input tests](../backend/tests/test_discussion_inputs.py), 12 [note and mention scenarios](../backend/tests/test_discussion.py), nine [inbox scenarios](../backend/tests/test_inbox.py) and ten [race and rollback tests](../backend/tests/test_discussion_races.py). For focused verification use the backend block above and append `python -m unittest -v tests.test_discussion_inputs tests.test_discussion tests.test_inbox tests.test_discussion_races` to its test command. Use a new disposable project for the full run.
 
 Independent connections use barriers and PostgreSQL lock observations to exercise transfers, eligibility changes, link removal, simultaneous adds and edits, delivery during a bulk read and overlapping reads. Failure injection checks atomicity after flush and at commit. Synthetic fixtures include a structurally valid unauthorized mention to verify that a stored alert cannot grant access.
+
+### Milestone 3.8.2 regressions
+
+The [evidence tests](../backend/tests/test_evidence.py) exercise R01–R07 with deliberately inconsistent synthetic histories. The [SLA service tests](../backend/tests/test_sla_services.py) cover R07–R11, R15 and R18. The [lifecycle suite](../backend/tests/test_lifecycle.py) synchronizes independent sessions for R12–R13 and exercises replacement membership authority for R14. [Clock replay](../backend/tests/test_sla.py) covers R16–R17. Find individual cases by their lowercase review IDs.
+
+Operational checks include repeated lock skips, a transaction-local timeout injected in a disposable test, cancellation after a notification write, loop recovery, last-manager emergency closure, and a 100-ticket page with 4,100 events. Query counts cover history and policy batching in a quiet hotel. They provide no latency guarantee under load. Discussion races cover bulk reads across reviews, and restoration tests retain historical attribution across transfers and replacement memberships.
 
 ### Acceptance scenario boundaries
 

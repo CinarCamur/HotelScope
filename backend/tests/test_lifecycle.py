@@ -206,6 +206,8 @@ class LifecycleTests(LifecycleFixture):
         await self.supervise.submit(self.request(solution="Proposal"))
         proposal = self.decision()
         self.assertEqual(self.notices("SUBMITTED"), {(self.manager.id, proposal["submission_event_id"])})
+        # The membership must span the proposal, which was written after fixture setup.
+        self.now = self.db.scalar(sa.select(sa.func.clock_timestamp()))
         self.close_membership(self.lead)
         replacement = self.member("HOTEL_MANAGER", user_id=self.lead.user_id)
         self.db.commit()
@@ -351,8 +353,8 @@ class LifecycleTests(LifecycleFixture):
         await self.manage.cancel(self.duplicate(original, other))
         self.assertEqual(self.current(original).history[-1].duplicate_of_id, other)
 
-    async def race(self, left, right):
-        barrier, connections = asyncio.Barrier(2), set()
+    async def race(self, *operations):
+        barrier, connections = asyncio.Barrier(len(operations)), set()
         original = lifecycle._lock
 
         async def synchronize(session, actor, request):
@@ -362,9 +364,62 @@ class LifecycleTests(LifecycleFixture):
 
         with patch.object(lifecycle, "_lock", synchronize):
             async with asyncio.timeout(15):
-                results = await asyncio.gather(left, right, return_exceptions=True)
-        self.assertEqual(len(connections), 2)
-        self.assertCountEqual([type(result) for result in results], [Conflict, ChangeReceipt], results)
+                results = await asyncio.gather(*operations, return_exceptions=True)
+        self.assertEqual(len(connections), len(operations))
+        self.assertCountEqual([type(result) for result in results],
+                              [ChangeReceipt] + [Conflict] * (len(operations) - 1), results)
+
+    async def test_r12_approval_races_deadline_revision(self):
+        await self.running("CRITICAL", "IMPROVEMENT")
+        await self.employee.submit(self.request(solution="Repair"))
+        proposal = self.decision()["submission_event_id"]
+        target = self.now + timedelta(days=2)
+        await self.manage.establish_deadline(self.request(reason="Plan", final_due_at=target))
+        version = self.request()
+        await self.race(
+            self.supervise.approve(version | dict(submission_event_id=proposal)),
+            self.manage.revise_deadline(version | dict(reason="Parts", final_due_at=target + timedelta(days=1))),
+        )
+        ticket = self.current()
+        self.assertEqual(len(ticket.history), version["expected_event_number"] + 1)
+        if ticket.status == "RESOLVED":
+            self.assertEqual(ticket.history[-1].submission_event_id, proposal)
+            self.assertEqual(len(self.notices("APPROVED")), 1)
+        else:
+            self.assertEqual(ticket.status, "PENDING_APPROVAL")
+            self.assertEqual(ticket.history[-1].final_due_at, target + timedelta(days=1))
+            self.assertFalse(self.notices("APPROVED"))
+            await self.supervise.approve(self.request(submission_event_id=proposal))
+
+    async def test_r13_three_way_decision(self):
+        proposal = await self.pending()
+        reasoned = proposal | dict(reason="Revisit")
+        await self.race(self.manage.approve(proposal), self.supervise.reject(reasoned),
+                        self.employee.withdraw(reasoned))
+        ticket = self.current()
+        decision, = [e for e in ticket.history if e.decision]
+        self.assertEqual(decision.submission_event_id, proposal["submission_event_id"])
+        self.assertEqual(ticket.status, decision.new_status)
+        self.assertEqual({n.history_event_id for n in ticket.notifications
+                          if n.kind in ("APPROVED", "REJECTED", "WITHDRAWN")}, {decision.id})
+
+    async def test_r14_replaced_manager_cannot_review_or_inherit_proposal(self):
+        await self.running()
+        await self.supervise.submit(self.request(solution="Proposal"))
+        proposal = self.decision()
+        await self.admin.deactivate_membership(self.disable | dict(membership_id=self.lead.id))
+        with self.assertRaises(AccessDenied):
+            await self.supervise.approve(proposal)
+        self.now = self.db.scalar(sa.select(sa.func.clock_timestamp()))
+        replacement = self.member("HOTEL_MANAGER", user_id=self.lead.user_id)
+        self.db.commit()
+        with self.assertRaises(AccessDenied):
+            await service(replacement).approve(proposal)
+        with self.assertRaises(AccessDenied):
+            await service(replacement).reject(proposal | dict(reason="Attempt"))
+        await self.manage.approve(proposal)
+        self.assertFalse(self.notices("APPROVED"))
+        self.assertIsNotNone((await service(replacement, QueueService).detail(self.lookup)).sla)
 
     async def test_reciprocal_duplicates_across_reviews(self):
         other = await self.create()
