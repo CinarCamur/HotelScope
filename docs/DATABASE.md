@@ -2,7 +2,7 @@
 
 ## v1.3 contract
 
-The [v1.3 migration](../backend/alembic/versions/b83c29e41f06_database_v13.py) and ORM models implement the persistence delta for the [approved product outcomes](../PROJECT.md#milestone-31-approved-outcomes). The repository head is `b83c29e41f06`, following `a137d82f0c49`. Use the [migration instructions](../README.md#migrations) to check an individual installation. Scoped reads and [manual intake](BUSINESS_LOGIC.md#intake-and-replay) are available internally. Lifecycle commands remain planned.
+The [v1.3 migration](../backend/alembic/versions/b83c29e41f06_database_v13.py) and ORM models implement the persistence delta for the [approved product outcomes](../PROJECT.md#milestone-31-approved-outcomes). The repository head is `b83c29e41f06`, following `a137d82f0c49`. Use the [migration instructions](../README.md#migrations) to check an individual installation. Internal services include scoped reads, [manual intake](BUSINESS_LOGIC.md#intake-and-replay), triage, ownership and [complaint lifecycle](BUSINESS_LOGIC.md#complaint-lifecycle).
 
 Read this as an exact delta against the preserved [Milestone 2 baseline](#milestone-2-baseline). Inherit every unmentioned [column](#column-dictionary), type, key, check, index, default, seed, grant and backend guarantee. For v1.3 use the [workflow and transition graph](BUSINESS_LOGIC.md#complaint-lifecycle), [permissions](PERMISSIONS.md), [clocks](SLA.md), [notifications](NOTIFICATIONS.md) and [catalog](CATEGORIES.md) in place of conflicting baseline rules. “DB” denotes PostgreSQL enforcement. “Service” denotes application enforcement, including all actor authority and cross-row workflow semantics.
 

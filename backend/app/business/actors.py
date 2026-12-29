@@ -18,13 +18,18 @@ class IdentityProvider(Protocol):
     def current_user_id(self) -> UUID: ...
 
 
-async def resolve_actor(
-    session: AsyncSession, identity: IdentityProvider, hotel_id: UUID,
-) -> Actor:
-    """For ordinary operations. Administrative writes need exclusive locks instead."""
+def principal_id(identity: IdentityProvider) -> UUID:
     user_id = identity.current_user_id()
     if not isinstance(user_id, UUID) or user_id.version != 4:
         raise AccessDenied()
+    return user_id
+
+
+async def resolve_actor(
+    session: AsyncSession, identity: IdentityProvider, hotel_id: UUID, *, exclusive: bool = False,
+) -> Actor:
+    """Eligibility changes must request an exclusive hotel lock from the outset."""
+    user_id = principal_id(identity)
 
     # Only granted user columns participate. No ORM identity or lazy graph escapes.
     membership_query = (
@@ -51,7 +56,7 @@ async def resolve_actor(
             Hotel.id == hotel_id, Hotel.is_active, Hotel.deleted_at.is_(None),
             membership_query.exists(),
         )
-        .with_for_update(read=True)
+        .with_for_update(read=not exclusive)
     )
     if hotel is None:
         raise AccessDenied()

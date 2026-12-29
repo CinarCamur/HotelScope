@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,7 +14,7 @@ from .access import visible_complaint
 from .actors import IdentityProvider, resolve_actor
 from .classification import evidence, policy_snapshot, validate_route
 from .errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFound
-from .events import append_history, eligible_owners, notify_managers, notify_owner
+from .events import append_history, eligible_owners, notify_managers, notify_owner, update_snapshot
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
 from .queues import confirmed, event_number, linked_issue
 from .sessions import sessions
@@ -112,18 +112,6 @@ async def _lock(session: AsyncSession, actor: Actor, request: Change) -> tuple[C
     return ticket, is_confirmed
 
 
-async def _update(
-    session: AsyncSession, ticket: Complaint, instant: datetime, values: dict,
-) -> Complaint:
-    # Use the single post-lock instant for both the snapshot and its evidence.
-    return await session.scalar(
-        update(Complaint)
-        .where(Complaint.hotel_id == ticket.hotel_id, Complaint.id == ticket.id)
-        .values(**values, updated_at=func.greatest(Complaint.created_at, Complaint.updated_at, instant))
-        .returning(Complaint).execution_options(populate_existing=True, synchronize_session=False)
-    )
-
-
 async def _assign(
     session: AsyncSession, actor: Actor, ticket: Complaint, request: Change,
     instant: datetime, owner: UUID | None,
@@ -135,7 +123,7 @@ async def _assign(
     ):
         raise InvalidInput()
     previous = ticket.department_id, ticket.assigned_to
-    ticket = await _update(session, ticket, instant, dict(
+    ticket = await update_snapshot(session, ticket, instant, dict(
         assigned_to=owner, assigned_by=actor.membership_id if owner else None,
         assigned_at=instant if owner else None,
     ))
@@ -206,7 +194,7 @@ async def _classify(
     if moving:
         values.update(department_id=department, assigned_to=None, assigned_by=None, assigned_at=None)
     if values:
-        ticket = await _update(session, ticket, instant, values)
+        ticket = await update_snapshot(session, ticket, instant, values)
 
     number = request.expected_event_number
     if moving:

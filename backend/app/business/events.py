@@ -4,7 +4,7 @@ import logging
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +18,17 @@ from .errors import Conflict
 from .policies import RoleCode
 
 logger = logging.getLogger(__name__)
+
+
+async def update_snapshot(
+    session: AsyncSession, ticket: Complaint, instant: datetime, values: dict,
+) -> Complaint:
+    return await session.scalar(
+        update(Complaint)
+        .where(Complaint.hotel_id == ticket.hotel_id, Complaint.id == ticket.id)
+        .values(**values, updated_at=func.greatest(Complaint.created_at, Complaint.updated_at, instant))
+        .returning(Complaint).execution_options(populate_existing=True, synchronize_session=False)
+    )
 
 
 async def append_history(
@@ -134,12 +145,12 @@ async def notify_managers(
 
 async def _deliver(
     session: AsyncSession, complaint: Complaint, event: ComplaintHistory,
-    kind: str, recipients: set[UUID],
+    kind: str, recipients: set[UUID], *, instant: datetime | None = None,
 ) -> None:
     if (event.hotel_id, event.complaint_id) != (complaint.hotel_id, complaint.id):
         raise ValueError("Mismatched event scope")
     if not recipients:
-        logger.warning("No eligible manager for %s notification", kind)
+        logger.warning("No eligible recipient for %s notification", kind)
         return
 
     await session.execute(
@@ -149,6 +160,76 @@ async def _deliver(
         ),
         [dict(hotel_id=complaint.hotel_id, complaint_id=complaint.id,
               recipient_membership_id=recipient, kind=kind,
-              history_event_id=event.id, created_at=event.created_at)
+              history_event_id=event.id, created_at=instant or event.created_at)
          for recipient in sorted(recipients)],
     )
+
+
+def managers(hotel_id, department_id):
+    return active_members(hotel_id).where(or_(
+        and_(Role.code == RoleCode.HOTEL_MANAGER, HotelMembership.department_id.is_(None)),
+        and_(Role.code == RoleCode.DEPARTMENT_MANAGER, HotelMembership.department_id == department_id,
+             Department.is_active, Department.deleted_at.is_(None)),
+    ))
+
+
+async def notify_pending(
+    session: AsyncSession, ticket: Complaint, submission: ComplaintHistory,
+    submitter_user: UUID, *, instant: datetime | None = None,
+) -> None:
+    """Eligibility changes can flag a frozen proposal without sending SUBMITTED again."""
+    if submission.new_status != ComplaintStatus.PENDING_APPROVAL:
+        raise ValueError("Expected a submission")
+    rows = (await session.execute(
+        managers(ticket.hotel_id, ticket.department_id).add_columns(Role.code, HotelMembership.user_id)
+    )).all()
+    reviewers = {member for member, _, user in rows if user != submitter_user}
+    if instant is None:
+        await _deliver(session, ticket, submission, "SUBMITTED", reviewers)
+    disabled_owner = ticket.assigned_to is not None and not await session.scalar(
+        eligible_owners(ticket.hotel_id, ticket.department_id).where(HotelMembership.id == ticket.assigned_to)
+    )
+    if disabled_owner or not reviewers:
+        hotel = {member for member, role, _ in rows if role == RoleCode.HOTEL_MANAGER}
+        await _deliver(session, ticket, submission, "FROZEN", hotel, instant=instant)
+
+
+async def notify_decision(
+    session: AsyncSession, ticket: Complaint, event: ComplaintHistory, submission: ComplaintHistory,
+) -> None:
+    if event.submission_event_id != submission.id:
+        raise ValueError("Decision does not match submission")
+    if event.decision == "WITHDRAW":
+        previous = select(Notification.recipient_membership_id).where(
+            Notification.hotel_id == ticket.hotel_id, Notification.complaint_id == ticket.id,
+            Notification.kind == "SUBMITTED", Notification.history_event_id == submission.id,
+        )
+        recipients = managers(ticket.hotel_id, ticket.department_id).where(
+            HotelMembership.id.in_(previous)
+        )
+        kind = "WITHDRAWN"
+    else:
+        readers = managers(ticket.hotel_id, ticket.department_id).union(
+            eligible_owners(ticket.hotel_id, ticket.department_id)
+        ).subquery()
+        recipients = select(readers.c.id).where(readers.c.id == submission.changed_by)
+        kind = {"APPROVE": "APPROVED", "REJECT": "REJECTED"}[event.decision]
+    await _deliver(session, ticket, event, kind, set(await session.scalars(recipients)))
+
+
+async def notify_return(
+    session: AsyncSession, ticket: Complaint, event: ComplaintHistory,
+) -> None:
+    kind = {ComplaintStatus.REOPENED: "REOPENED", ComplaintStatus.OPEN: "REACTIVATED"}[
+        event.new_status
+    ]
+    if ticket.assigned_to is not None:
+        # Return commands have just repaired the owner under the same hotel lock.
+        recipients = {ticket.assigned_to}
+    else:
+        rows = (await session.execute(
+            managers(ticket.hotel_id, ticket.department_id).add_columns(Role.code)
+        )).all()
+        team = {member for member, role in rows if role == RoleCode.DEPARTMENT_MANAGER}
+        recipients = team or {member for member, _ in rows}
+    await _deliver(session, ticket, event, kind, recipients)

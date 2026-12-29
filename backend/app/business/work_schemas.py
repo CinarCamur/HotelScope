@@ -63,6 +63,10 @@ class QueueLookup(Lookup):
 
 class QueueItem(ComplaintSummary):
     event_number: int
+    submission_event_id: UUID | None
+    frozen: bool
+    first_response_at: datetime | None
+    final_due_at: datetime | None
     created_at: datetime
     department_id: UUID | None
     department_code: str | None

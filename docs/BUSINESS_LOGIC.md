@@ -1,6 +1,6 @@
 # Milestone 3 business logic
 
-[Product decisions](../PROJECT.md#milestone-31-approved-outcomes) are approved. The [schema](DATABASE.md#v13-contract) and internal read, intake and complaint work services are implemented. The remaining workflows, alert defaults and roadmap describe planned behavior. Keep the [approved architecture](../ARCHITECTURE.md#analysis-policy), [authorization boundaries](PERMISSIONS.md) and all compatible v1.2 guarantees.
+[Product decisions](../PROJECT.md#milestone-31-approved-outcomes) are approved. The [schema](DATABASE.md#v13-contract) and internal read, intake, complaint work and lifecycle services are implemented. The remaining workflows, alert defaults and roadmap describe planned behavior. Keep the [approved architecture](../ARCHITECTURE.md#analysis-policy), [authorization boundaries](PERMISSIONS.md) and all compatible v1.2 guarantees.
 
 ## First executable scenario
 
@@ -47,6 +47,13 @@ Department determines ownership. Severity and OPERATIONAL or IMPROVEMENT determi
 
 ## Complaint lifecycle
 
+Milestone 3.6 implements [LifecycleService](../backend/app/business/lifecycle.py). Pass hotel and complaint IDs plus the current `expected_event_number` for each command. Use the returned event number after commit or refresh the authorized detail. A repair may add several events. A stale decision requires a fresh read even when the solution text appears unchanged.
+
+- Use `start` for initial work and resumption. Pass `solution` to `resolve` or `submit`. Use the queue or detail's `submission_event_id` for `approve`, `reject` and `withdraw`. A deadline event changes the version while retaining the proposal reference.
+- Pass `reason` for rejection, withdrawal, `reopen`, `reactivate` and `cancel`. Cancellation also requires `cancellation_code` and, for DUPLICATE only, `duplicate_of_id`.
+- A hotel manager can use `establish_deadline` with a reason and aware future `final_due_at` for an active or pending Critical Improvement obligation. This first entry and the [approval guard](SLA.md#critical-improvement) are implemented. Revisions, interim action entry and scoring remain in 3.7.
+- [DeactivationService](../backend/app/business/deactivation.py) takes hotel and membership IDs plus a cleanup reason for `deactivate_membership`. Planned closure blocks on pending ownership. Explicit `emergency=true` revokes the local membership and retains frozen ownership. Both paths clear live running assignments and reassess reviewer availability under the exclusive hotel lock. `retire_department` takes hotel and department IDs and rejects remaining active memberships or live running or pending work. Global account changes remain outside these services.
+
 Only these 11 directed status edges are legal. Creation is a separate initial event. Rejection and withdrawal have distinct decision codes on one shared edge.
 
 ```mermaid
@@ -86,7 +93,7 @@ While pending apply the [strict allowlist](PERMISSIONS.md#workflow-overrides). N
 
 - Assignment changes are allowed only on OPEN, IN_PROGRESS or REOPENED. Validate active department and recipient. Managers may assign eligible staff or department managers. A self-claim requires an empty owner and the caller's own team. Reject stale or unchanged pairs. Write the assignment triple together with the typed event detail and reason. Claiming does not start work.
 - Transfer directly to a different active department in the same hotel with reason. Clear ownership, clear incompatible category with correction evidence, retain elapsed time and notify the receiving team. A staff transfer request is an advisory TRANSFER_REQUEST event with target and reason. It grants no access and never changes the route. A later manager transfer is a separate command.
-- DUPLICATE requires a distinct live authorized original in the same hotel, possibly another review. Proposed default allows resolved originals but rejects cancelled or hidden originals. Require hotel-manager authority for cross-department references. Reject a target already marked as an active duplicate and prevent converting an original with active duplicate dependents into a duplicate. Recheck both sides under lock. A prior reactivated cancellation remains historical. Do not merge histories or equate recurring guest reports with duplicates.
+- DUPLICATE requires a distinct live authorized original in the same hotel, possibly another review. The service accepts resolved originals and rejects cancelled or hidden originals. Require hotel-manager authority for cross-department references. Reject a target already marked as an active duplicate and prevent converting an original with active duplicate dependents into a duplicate. Recheck both sides under lock. A prior reactivated cancellation remains historical. Do not merge histories or equate recurring guest reports with duplicates.
 - Preserve internal notes across transfers. Author edits require current note access and a live parent. Reconcile validated mention IDs in the same transaction. No edits to immutable operational evidence through comments. Use an expected content version on edit, such as the prior updated_at plus content equality. On a lost response read existing notes before retrying a non-idempotent add. Never infer comment duplication from identical wording. No attachments.
 
 ## Transactions and races
@@ -118,7 +125,7 @@ Use present visibility throughout. Do not claim a historical snapshot of past de
 
 ## Acceptance scenarios
 
-V13-01 through V13-03, V13-05, V13-06 and the current access, classification and assignment portions of V13-07 through V13-09 have [automated coverage](INTEGRITY_TESTS.md). The typed demo setup and remaining workflow cases are planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
+V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). The first deadline and approval guard cover part of V13-14. Typed demo setup, notes, inbox, full SLA calculations, analysis and reporting remain planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
 
 | ID | Exercise and expected result |
 | --- | --- |
@@ -150,8 +157,8 @@ Each slice ends with its own focused checks. Public APIs, live model calls and d
 | 3.2 | Session boundaries, scoped reads and synthetic actor/eligibility fixtures on the baseline. V13-07 subset |
 | 3.3 | Persistence delta and downgrade safeguards implemented. Typed demo setup (V13-04) remains planned |
 | 3.4 | Shared event and intake notification writers, atomic intake, creation snapshots, v1/v2 replay and receipts implemented. V13-05 and 06 |
-| 3.5 | Classification, reassessment, queues, claims, assignments and transfers implemented. Lifecycle portions of V13-07 through 09 remain planned |
-| 3.6 | State machine, approval decisions, duplication, deactivation and reactivation. V13-10 through 12 |
+| 3.5 | Classification, reassessment, queues, claims, assignments and transfers implemented. |
+| 3.6 | Lifecycle, independent decisions, duplicates, local deactivation, first deadline and approval guard implemented. V13-10 through 12 except discussion |
 | 3.7 | Full interval calculations, Critical Improvement obligations, escalation and deadline revisions. V13-13 and 14 |
 | 3.8 | Discussion, mentions, inbox, periodic evaluation and access regressions. V13-15 |
 | 3.9 | Mocked two-layer comparison, reporting queries and complete first scenario. V13-16 and 17, rerun isolated suite |
@@ -160,7 +167,7 @@ Keep unshipped workflows unavailable until their required evidence, timing, acce
 
 ## Decision register
 
-Numbering follows the independent review. **Approved** means a product decision or clarification. **Design** is the proposed technical default authorized for specification, still subject to implementation review. **Confirm** flags a user-facing default for product review. **Later** means deferred integration or operational configuration. All refer to planned work.
+Numbering follows the independent review. **Approved** means a product decision or clarification. **Design** is the proposed technical default authorized for specification, still subject to implementation review. **Confirm** flags a user-facing default for product review. **Later** means deferred integration or operational configuration. See incremental delivery above for implementation status.
 
 | ID | Disposition | Contract |
 | --- | --- | --- |
@@ -210,8 +217,8 @@ Numbering follows the independent review. **Approved** means a product decision 
 | D-44 | Design | Exact completion on time, unfinished exhaustion warning at equality |
 | D-45 | Approved | Preserve past breaches across revisions and cycles |
 | D-46 | Design | Membership-specific recipient |
-| D-47 | Approved through 3.5 | Notify all eligible managers listed for each implemented event. Confirm remaining workflows separately |
-| D-48 | Confirm | Missing employee routes to department then hotel managers |
+| D-47 | Approved through 3.6 | Notify all eligible managers listed for each implemented event. Confirm remaining workflows separately |
+| D-48 | Approved for lifecycle | On reopening or reactivation notify the eligible owner, otherwise all department managers then hotel managers as fallback |
 | D-49 | Confirm | Highest reached level per eligible recipient per scan |
 | D-50 | Design | New assessment identity with immediate reevaluation |
 | D-51 | Design | Reopening preserves assessment and delivered identities |
@@ -240,5 +247,5 @@ No outstanding item requires choosing a different schema in this proposal. Keep 
 
 - D-39 scoring detail: confirm the first applicable terms for scoring a response completed before measurement became possible. Excluding pre-response cancellation gaps is approved.
 - D-66 and D-69 remain later calibration and governance tasks. They do not block synthetic service fixtures.
-- D-47 through D-49 and D-52: confirm manager fan-out for later workflows, missing-owner escalation, catch-up and new-owner warnings. Never relax eligibility or the immediate critical alert requirement.
+- D-47 through D-49 and D-52 for future alerts only. Confirm remaining fan-out, missing-owner escalation, catch-up and new-owner warnings. Lifecycle delivery is settled. Never relax eligibility or the immediate critical alert requirement.
 - D-60 through D-63: confirm reporting cohorts, attribution and denominators before dashboard publication.

@@ -3,6 +3,7 @@
 from datetime import UTC, timedelta
 
 from sqlalchemy import and_, case, func, or_, select, tuple_
+from sqlalchemy.orm import aliased
 
 from app.models import (
     AnalysisIssue, Complaint, ComplaintAssignmentHistory, ComplaintCategory, ComplaintHistory,
@@ -13,6 +14,7 @@ from app.models.enums import ComplaintEventType, ComplaintStatus, IssueDispositi
 from .access import visible_complaint
 from .actors import IdentityProvider, resolve_actor
 from .errors import AccessDenied, NotFound
+from .events import eligible_owners, managers
 from .policies import ACTIONABLE, Actor, RoleCode
 from .schemas import ComplaintLookup
 from .sessions import sessions
@@ -70,7 +72,7 @@ def linked_issue(actor: Actor):
     return and_(*conditions)
 
 
-def _critical_improvement():
+def critical_improvement():
     # The current snapshot covers initial classification. After a change the
     # immutable prior pair preserves the obligation, even without a policy.
     prior = (
@@ -88,13 +90,42 @@ def _critical_improvement():
                prior)
 
 
-def _projection(actor: Actor):
-    reception = (
+def receptionist_created():
+    return (
         select(HotelMembership.id).join(HotelMembership.role)
         .where(HotelMembership.hotel_id == Complaint.hotel_id,
                HotelMembership.id == Complaint.created_by, Role.code == RoleCode.RECEPTIONIST)
         .correlate(Complaint).exists()
     )
+
+
+def latest_history(column, condition):
+    return (
+        select(column)
+        .where(ComplaintHistory.hotel_id == Complaint.hotel_id,
+               ComplaintHistory.complaint_id == Complaint.id, condition)
+        .order_by(ComplaintHistory.event_number.desc()).limit(1)
+        .correlate(Complaint).scalar_subquery()
+    )
+
+
+def _projection(actor: Actor):
+    pending = Complaint.status == ComplaintStatus.PENDING_APPROVAL
+    proposal = ComplaintHistory.new_status == ComplaintStatus.PENDING_APPROVAL
+    author = aliased(HotelMembership)
+    submitter = (
+        select(author.user_id)
+        .where(author.hotel_id == Complaint.hotel_id,
+               author.id == latest_history(ComplaintHistory.changed_by, proposal))
+        .correlate(Complaint).scalar_subquery()
+    )
+    reviewer = managers(Complaint.hotel_id, Complaint.department_id).where(
+        HotelMembership.user_id != submitter
+    ).correlate(Complaint).exists()
+    owner = eligible_owners(Complaint.hotel_id, Complaint.department_id).where(
+        HotelMembership.id == Complaint.assigned_to
+    ).correlate(Complaint).exists()
+    frozen = and_(pending, or_(~reviewer, and_(Complaint.assigned_to.is_not(None), ~owner)))
     return (
         select(
             Complaint.id.label("complaint_id"), Complaint.status, Complaint.created_at,
@@ -102,8 +133,13 @@ def _projection(actor: Actor):
             Complaint.category_id, ComplaintCategory.code.label("category_code"),
             Complaint.severity, Complaint.complaint_type, Complaint.assigned_to,
             Complaint.response_due_at, Complaint.due_at, event_number().label("event_number"),
-            confirmed().label("confirmed"), reception.label("reception"),
-            _critical_improvement().label("critical_improvement"),
+            confirmed().label("confirmed"), receptionist_created().label("reception"),
+            critical_improvement().label("critical_improvement"), Complaint.first_response_at,
+            case((pending, latest_history(ComplaintHistory.id, proposal))).label("submission_event_id"),
+            latest_history(ComplaintHistory.final_due_at,
+                           ComplaintHistory.event_type == ComplaintEventType.FINAL_DEADLINE
+                           ).label("final_due_at"),
+            frozen.label("frozen"),
         )
         .select_from(Complaint).join(Complaint.review)
         .outerjoin(Complaint.department).outerjoin(Complaint.category)

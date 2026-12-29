@@ -50,6 +50,8 @@ Milestones 3.4 and 3.5 implement creation snapshots and explicit or classificati
 
 ## Critical Improvement
 
+Milestone 3.6 records the first human start once and preserves ordered status events, decision references and original policy evidence across every cycle. [Lifecycle commands](BUSINESS_LOGIC.md#complaint-lifecycle) retain the approval obligation after reclassification. At or after creation plus 24 hours, or with interim evidence, approval requires a recorded hotel-manager deadline. A first future target can be entered while pending. An elapsed recorded target permits late closure with the original evidence intact. No target is inferred. Interval and breach scoring, provisional action calculations, mitigation commands, deadline revisions and escalation remain planned for 3.7.
+
 Use the response calculation above. The action and final obligations use absolute UTC deadlines independent of the staff pause clock. Record immediate manager notifications on creation or first classification into this combination, including late triage. Escalate missing evidence to hotel managers. Never close through an interim action.
 
 | Obligation | Due | Qualifying evidence |

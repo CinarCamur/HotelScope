@@ -4,9 +4,9 @@ Proposed v1.3 delivery contract for [approved outcomes](../PROJECT.md#milestone-
 
 ## Recipients and timing
 
-Milestones 3.4 and 3.5 implement ROUTED, TRANSFER_REQUESTED, CRITICAL, IMPROVEMENT and ASSIGNED. Send to all eligible managers in each listed manager set. ASSIGNED goes only to the new owner, including self-claims. Clearing ownership sends no ASSIGNED notice. When the set is empty, log a diagnostic without guest content and preserve the work without adding a fallback recipient. Other delivery rules remain planned.
+Milestones 3.4 and 3.5 implement ROUTED, TRANSFER_REQUESTED, CRITICAL, IMPROVEMENT and ASSIGNED. Send to all eligible managers in each listed manager set. ASSIGNED goes only to the new owner, including self-claims. Clearing ownership sends no ASSIGNED notice. When the set is empty, log a diagnostic without guest content and preserve the work without adding a fallback recipient. Milestone 3.6 adds SUBMITTED, APPROVED, REJECTED, WITHDRAWN, REOPENED, REACTIVATED and FROZEN. Withdrawal intersects the original SUBMITTED deliveries with current eligible reviewers. Rechecking frozen work during membership closure uses the submission identity and the disablement instant. No delivery is generated for a direct resolution or cancellation. Inbox operations, mentions and scheduled SLA alerts remain planned.
 
-Resolve recipients from active memberships under the hotel lock. Apply [current authorization](PERMISSIONS.md#information-boundaries) before inserting, listing, previewing, counting, linking or marking read. Deduplicate overlapping recipient sets. The proposed fallback is all eligible department managers, then all eligible hotel managers. Never send sensitive material to an ineligible fallback.
+Resolve recipients from active memberships under the hotel lock. Apply [current authorization](PERMISSIONS.md#information-boundaries) before inserting, listing, previewing, counting, linking or marking read. Deduplicate overlapping recipient sets. On reopening or reactivation without an eligible owner, notify all eligible department managers, falling back to all eligible hotel managers only if none qualify. Never send sensitive material to an ineligible fallback.
 
 | Kind | Source and eligible recipients |
 | --- | --- |
