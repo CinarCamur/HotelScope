@@ -198,6 +198,7 @@ def _verify_replay(
 async def _create(
     session: AsyncSession, actor: Actor, review_id: UUID, item: ManualComplaint,
     instant: datetime, *, is_intake: bool,
+    origin: UUID | None = None,
 ) -> Complaint:
     ticket = Complaint(
         **await policy_snapshot(session, actor.hotel_id, instant, item.severity, item.complaint_type),
@@ -207,19 +208,25 @@ async def _create(
         severity=item.severity, complaint_type=item.complaint_type,
         created_by=actor.membership_id, created_at=instant, is_intake=is_intake,
         manual_request_version=2,
-        manual_request_hash=fingerprint(item, actor, review_id, is_intake=is_intake, version=2),
+        manual_request_hash=fingerprint(item, actor, review_id, is_intake=is_intake,
+                                        version=2, origin=origin),
     )
+    return await _open_ticket(session, ticket, instant)
+
+
+async def _open_ticket(session: AsyncSession, ticket: Complaint, instant: datetime) -> Complaint:
+    """Persist a new ticket and all required initial evidence in the caller's transaction."""
     session.add(ticket)
     await session.flush()
     opened = ComplaintHistory(event_type=ComplaintEventType.STATUS, new_status=ComplaintStatus.OPEN)
-    await append_history(session, ticket, opened, actor_id=actor.membership_id,
+    await append_history(session, ticket, opened, actor_id=ticket.created_by,
                          instant=instant, expected_last=0)
     if ticket.severity == SeverityLevel.CRITICAL:
         await notify_managers(session, ticket, opened)
     if ticket.department_id is not None:
         route = ComplaintHistory(event_type=ComplaintEventType.ASSIGNMENT,
                                  reason="Initial department selected at creation")
-        await append_history(session, ticket, route, actor_id=actor.membership_id,
+        await append_history(session, ticket, route, actor_id=ticket.created_by,
                              instant=instant, expected_last=1, previous_assignment=(None, None))
         await notify_managers(session, ticket, route)
     return ticket

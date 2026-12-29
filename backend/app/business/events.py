@@ -33,10 +33,18 @@ async def update_snapshot(
 
 async def append_history(
     session: AsyncSession, complaint: Complaint, event: ComplaintHistory, *,
-    actor_id: UUID, instant: datetime, expected_last: int,
+    actor_id: UUID | None, instant: datetime, expected_last: int,
     previous_assignment: tuple[UUID | None, UUID | None] | None = None,
 ) -> None:
     """Append under a locked (or freshly inserted) complaint, never lock history."""
+    if actor_id is None and (complaint.created_by is not None or not (
+        (expected_last == 0 and event.event_type == ComplaintEventType.STATUS
+         and event.new_status == ComplaintStatus.OPEN)
+        or (expected_last == 1 and event.event_type == ComplaintEventType.ASSIGNMENT
+            and previous_assignment == (None, None) and complaint.department_id is not None
+            and complaint.assigned_to is None)
+    )):
+        raise Conflict()
     last = (await session.execute(
         select(ComplaintHistory.event_number, ComplaintHistory.created_at)
         .where(ComplaintHistory.hotel_id == complaint.hotel_id,

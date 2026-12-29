@@ -37,6 +37,8 @@ The [SLA snapshots](SLA.md#policy-snapshots) preserve old and new terms for late
 
 ## Classification and analysis
 
+See the implemented [routing, recovery and human decision matrices](ANALYSIS.md).
+
 Department determines ownership. Severity and OPERATIONAL or IMPROVEMENT determine targets. A category is optional when no active match fits. A past guest can report an active fault. A single review can have issues of both types.
 
 - The receptionist can select an initial department but cannot classify. Before submission or resolution require a current department, severity and type. A manager must explicitly confirm or correct receptionist work. Staff may start owned work without classification. Hotel managers handle unassigned or cross-team triage. Department managers work only in their current scope.
@@ -124,7 +126,7 @@ Proposed dashboard definitions use scoped queries on current records and ordered
 | Reviews and complaints | Distinct live IDs created in range counted independently. Include cancellations in volume and show separately. Use an existence filter for review counts filtered by related complaints |
 | Backlog and assignment | Current OPEN, IN_PROGRESS, REOPENED and PENDING_APPROVAL. Separate pending from actionable workload. Count STAFF and DEPARTMENT_MANAGER owners. Show unassigned separately |
 | Risk | Current distinct eligible active cases beyond each [target](SLA.md#response-and-breach-boundaries). Separate response, staff, action and absolute deadline risk. Preserve prior breach flags |
-| Mean durations | First responses in range measure F − C minus pre-response cancelled intervals. Latest currently resolved closures in range measure staff, approval and total elapsed separately. Exclude missing evidence and show its count |
+| Mean durations | First responses in range measure F − C minus pre-response cancelled intervals. Actual closures in range measure staff, approval and total elapsed separately. Exclude missing evidence and show its count |
 | Compliance | On-time divided by eligible measured observations in the corresponding response or closure cohort. Separate action and final-deadline due cohorts with outstanding missed cases included, pending provisional and missing targets reported separately. Exclude currently cancelled and deleted work |
 | Reopen and reactivation | Distinct tickets first resolved in range subsequently reopened by cutoff divided by distinct tickets first resolved in range. Separately count reopening and reactivation events by event date |
 | Distribution | Filter by date, department, category, source, severity, type, status and SLA state. Current ownership for workload, event-time assignment for activity. Include unclassified and retired categories. Label review versus ticket source counts |
@@ -134,7 +136,7 @@ Use present visibility throughout. Do not claim a historical snapshot of past de
 
 ## Acceptance scenarios
 
-V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). The discussion portions of V13-07 and V13-11 and V13-13 through V13-15 are also tested. Typed demo setup, analysis and reporting remain planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
+V13-01 through V13-03, V13-05, V13-06 and the access, classification, assignment and lifecycle portions of V13-07 through V13-12 have [automated coverage](INTEGRITY_TESTS.md). The discussion portions of V13-07 and V13-11 and V13-13 through V13-15 are also tested. V13-04 and V13-16 cover [synthetic configuration and mock analysis](ANALYSIS.md). Reporting remains planned. Keep [v1.2 cases](DATABASE.md#acceptance-tests-for-implementation) with [documented supersessions](DATABASE.md#verification-boundary). Use disposable PostgreSQL 17, synthetic data, mocked AI, committed fixtures and independent sessions with deterministic race barriers. Do not infer service guarantees from rollback-only persistence tests.
 
 | ID | Exercise and expected result |
 | --- | --- |
@@ -164,13 +166,14 @@ Each slice ends with its own focused checks. Public APIs, live model calls and d
 | --- | --- |
 | 3.1 | Documentation and technical review only. Obtain separate implementation and schema approval |
 | 3.2 | Session boundaries, scoped reads and synthetic actor/eligibility fixtures on the baseline. V13-07 subset |
-| 3.3 | Persistence delta and downgrade safeguards implemented. Typed demo setup (V13-04) remains planned |
+| 3.3 | Persistence delta and downgrade safeguards implemented. Typed demo setup (V13-04) delivered in 3.9B |
 | 3.4 | Shared event and intake notification writers, atomic intake, creation snapshots, v1/v2 replay and receipts implemented. V13-05 and 06 |
 | 3.5 | Classification, reassessment, queues, claims, assignments and transfers implemented. |
 | 3.6 | Lifecycle, independent decisions, duplicates, local deactivation, first deadline and approval guard implemented. V13-10 through 12 except discussion |
 | 3.7 | Interval calculations, Critical Improvement obligations, escalation, deadline revisions and periodic evaluation implemented. V13-13, 14 and alert portions of 15 |
 | 3.8 | Discussion, mentions, inbox and access regressions implemented. V13-07, 11 and 15 |
-| 3.9 | Mocked two-layer comparison, reporting queries and complete first scenario. V13-16 and 17, rerun isolated suite |
+| 3.9B | Implemented mock two-layer routing, reconciliation and feedback. V13-04 and V13-16 |
+| 3.9C | Planned reporting queries and complete first scenario. V13-17 |
 
 Keep unshipped workflows unavailable until their required evidence, timing, access and atomic alerts are complete. Defer attachments, shift scheduling, automatic allocation, formal transfer-request queues, email/push and analytics materialization.
 
@@ -239,16 +242,18 @@ Numbering follows the independent review. **Approved** means a product decision 
 | D-57 | Design | Generate safe previews on authorized reads |
 | D-58 | Design | Approved labels with stable scoped codes |
 | D-59 | Design | Preserve codes and historical labels, retire and replace rather than rename in this increment |
-| D-60 | Confirm | Current ownership for workload, event-time ownership for activity |
-| D-61 | Confirm | Creation cohorts for volume, observed completion cohorts for durations |
-| D-62 | Confirm | Include cancellations in volume, exclude from compliance |
-| D-63 | Confirm | Distinct reopened ticket rate plus separate event count |
+| D-60 | Approved | Current ownership for workload and event-time ownership for historical activity under current visibility and authorization |
+| D-61 | Approved | Creation cohorts for volume and actual response and closure cohorts for durations |
+| D-62 | Approved | Include cancellations in intake volume, report separately and exclude currently cancelled cases from compliance |
+| D-63 | Approved | Distinct reopened ticket rate and separate reopening and reactivation event counts |
 | D-64 | Design | Separate response, staff, action and final compliance |
 | D-65 | Design | Separate feedback from representative evaluation |
 | D-66 | Later | Calibrate models, severity, cutoffs, timeouts and retry settings on synthetic data |
 | D-67 | Later | Test conservative masking before live dispatch, fail safely |
 | D-68 | Design | Manual review for uncertain translation |
 | D-69 | Later | Synthetic data only until retention, erasure and backup policy approval |
+| D-70 | Approved B | Apply only validated department and severity to eligible automatic tickets. Preserve category and type suggestions and defer typed SLA until applicable |
+| D-71 | Approved A | Keep v1.3 feedback and evidence. Defer dedicated category and type evaluation |
 
 ### Product confirmation queue
 
@@ -257,4 +262,4 @@ No outstanding item requires choosing a different schema in this proposal. Keep 
 - D-39 and D-47 through D-49 and D-52 are settled for the implemented clocks and alerts. See [SLA](SLA.md) and [notifications](NOTIFICATIONS.md).
 - D-66 and D-69 remain later calibration and governance tasks. They do not block synthetic service fixtures.
 
-- D-60 through D-63: confirm reporting cohorts, attribution and denominators before dashboard publication.
+- D-60 through D-63 are settled for 3.9C. Reporting services remain planned.

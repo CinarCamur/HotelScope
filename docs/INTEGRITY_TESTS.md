@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 278 discoverable tests, including 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 16 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 309 discoverable tests, including 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 16 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -82,8 +82,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 205 isolated tests. The five health tests use the configured
-database. The other 68 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 230 isolated tests. The five health tests use the configured
+database. The other 74 tests are offline, including in-memory upgrade and downgrade SQL
 generation. Neither opt-in migration module matches the discovery pattern.
 
 The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
@@ -133,6 +133,10 @@ The [evidence tests](../backend/tests/test_evidence.py) exercise R01–R07 with 
 
 Operational checks include repeated lock skips, a transaction-local timeout injected in a disposable test, cancellation after a notification write, loop recovery, last-manager emergency closure, and a 100-ticket page with 4,100 events. Query counts cover history and policy batching in a quiet hotel. They provide no latency guarantee under load. Discussion races cover bulk reads across reviews, and restoration tests retain historical attribution across transfers and replacement memberships.
 
+### Analysis checks
+
+The backend block includes [V13-04 and V13-16](ANALYSIS.md). For a focused run append `python -m unittest -v tests.test_analysis_contracts tests.test_analysis tests.test_analysis_races tests.test_analysis_recovery` after the test service name in the backend run command. Keep the random project, migration dependencies, server guard and cleanup. Configuration runs only for the selected synthetic fixtures. These modules exercise exact decimal routing, independent transactions, observed PostgreSQL lock waits, controlled clocks, redelivery, historical comparison, feedback and rollback. They never contact a model.
+
 ### Acceptance scenario boundaries
 
 The following preserves the original 32 [v1.2 acceptance scenarios](DATABASE.md#acceptance-tests-for-implementation).
@@ -149,22 +153,22 @@ Milestone 3.7 covers [clock examples](SLA.md#worked-examples), deterministic rep
 | D3 | Cross-hotel department, membership, author, deletion, policy, reviewer and assignment FKs | Active status and authority |
 | D4 | Assignment and SLA bundles, department/category scope, severity and deadlines | Eligibility and typed selection tested. Interval accounting and historical scoring tested |
 | D5 | Active membership and policy replacement, closure time, unique origins, keys and sequence numbers, multiple matches | Replacement and decision protocols |
-| D6 | Review and step scope, disposition and feedback shapes, pending predictions | Semantic consistency of predictions and feedback |
-| D7 | Active steps, layers, terminal fields, confidence, counts and JSON shape | Dispatch order and versioned payload validation |
+| D6 | Review and step scope, disposition and feedback shapes, pending predictions | Target agreement and correction validation tested |
+| D7 | Active steps, layers, terminal fields, confidence, counts and JSON shape | Dispatch order and versioned payload validation tested |
 | D8 | Event transitions, corrections, shared assignment key and old/new scope | Continuous timeline and agreement with snapshots |
-| D9 | Creator/key/digest bundle, digest size, intake flag, unique and nullable keys | Manual hashes and replay covered. Prediction acceptance remains planned |
+| D9 | Creator/key/digest bundle, digest size, intake flag, unique and nullable keys | Manual hashes and replay covered. Prediction acceptance tested in 3.9B |
 | D10 | Ten timestamp pairs, seed and bulk inserts, forward bulk updates, event time, deadline base, guarded clock regression and rejected backdating | Lock waits and service timing |
 | V1 | Effective table and column grants, restricted user loads, row locks, DDL, metadata, append-only history, deletion, migration and check | Endpoint authorization |
 | V2 | Fresh mapper configuration, persisted relationship changes, catalog definitions and Alembic comparison | Milestone 1 upgrade and downgrade/reinstall remain separate isolated migration checks |
 
-| Backend scenarios | What remains for services |
+| Backend scenarios | Service coverage and remaining work |
 | --- | --- |
-| A1–A3 | Review interpretation, two-layer routing, thresholds and safe failure handling |
-| A4–A6 | Reanalysis, matching, manual decisions and comparison with prior work |
-| C1–C3 | Worker claims, expiry, retry and reconciliation races |
+| A1–A3 | Mocked routing, thresholds and safe failure handling tested. Live interpretation deferred |
+| A4–A6 | Reanalysis, matching, manual decisions and comparison with prior work tested |
+| C1–C3 | Worker claims, expiry, retry and reconciliation races tested |
 | C4–C5 | Assignment versus transfer, a claim blocked behind a transfer and rollback of a combined transfer and classification are tested. Tests also cover status contention, reciprocal duplicates and ownership repair on return |
-| C6 | Tests verify service rollback on second history, notice and commit failures, retry and isolation from independent readers. Worker dispatch remains deferred. |
-| C7–C9 | Manual replay and concurrent creation covered. Prediction acceptance remains planned |
+| C6 | Tests verify service rollback on second history, notice and commit failures, retry and isolation from independent readers. Mock dispatch after committed intake is tested. |
+| C7–C9 | Manual replay and concurrent creation covered. Prediction acceptance tested in 3.9B |
 | S1–S2 | Authorization, redaction, visibility, suspension and restoration |
 | S3 | Tests cover reassessment during policy replacement, retired categories and Critical Improvement re-entry. Interval scoring is covered. Reporting remains planned |
 | S4–S5 | Team note visibility, transfer, historical membership, recipient boundaries and receptionist denial tested |

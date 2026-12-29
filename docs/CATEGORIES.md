@@ -1,6 +1,6 @@
 # Starter catalog
 
-Approved demo labels for one hotel. The codes and setup procedure below are proposed for v1.3. Use these English labels to initialize hotel-owned records. Managers can create and deactivate categories. Each category belongs to exactly one department. Repeated setup must preserve existing edits and avoid duplicate rows. Do not seed real hotel data.
+Approved demo labels for one hotel. The [explicit synthetic setup](ANALYSIS.md#synthetic-demonstration) uses the following v1.3 codes. Use these English labels to initialize hotel-owned records. Managers can create and deactivate categories. Each category belongs to exactly one department. Repeated setup must preserve existing edits and avoid duplicate rows. Do not seed real hotel data.
 
 | Department code and label | Six category codes and labels |
 | --- | --- |

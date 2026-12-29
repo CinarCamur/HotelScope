@@ -80,7 +80,7 @@ class BusinessFixture(unittest.IsolatedAsyncioTestCase):
             for model in (
                 m.Notification, m.ComplaintMention, m.ComplaintComment,
                 m.ComplaintAssignmentHistory, m.ComplaintHistory,
-                m.AnalysisIssue, m.AnalysisStep, m.AnalysisRun, m.Complaint,
+                m.AIFeedback, m.AnalysisIssue, m.AnalysisStep, m.AnalysisRun, m.Complaint,
                 m.Review, m.SLAPolicy, m.ComplaintCategory, m.HotelMembership, m.Department,
             ):
                 conn.execute(sa.delete(model).where(model.hotel_id.in_(ids)))

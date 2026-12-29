@@ -74,12 +74,12 @@ class AddComplaint(ReviewLookup):
 
 def fingerprint(
     item: ManualComplaint, actor: Actor, review_id: UUID, *, is_intake: bool, version: int,
+    origin: UUID | None = None,
 ) -> bytes:
-    # Prediction acceptance belongs to guarded reconciliation. These manual
-    # operations never carry an originating prediction.
+    # Ordinary intake always has a null origin. Only reconciliation supplies one.
     fields = [
         version, actor.hotel_id, review_id, actor.membership_id, is_intake,
-        item.title, item.description, item.department_id, item.category_id, item.severity, None,
+        item.title, item.description, item.department_id, item.category_id, item.severity, origin,
     ]
     if version == 2:
         fields.extend((item.location, item.complaint_type))
