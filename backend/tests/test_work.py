@@ -198,23 +198,45 @@ class WorkTests(BusinessFixture):
         self.assertEqual(ticket.history[-1].assignment.new_department_id, ticket.department_id)
         self.assertEqual(ticket.history[-1].assignment.new_assignee_id, ticket.assigned_to)
 
+    async def wait_for_blocked_writer(self, blocker):
+        # Wait for PostgreSQL to confirm contention on the intended transaction.
+        while not self.db.scalar(sa.text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_locks
+                WHERE NOT granted AND :blocker = ANY(pg_blocking_pids(pid))
+            )
+        """), {"blocker": blocker}):
+            await asyncio.sleep(0.01)
+
+    async def test_waiting_claim_loses_visibility_after_transfer(self):
+        deliver = work.notify_managers
+
+        async def losing_claim():
+            with self.assertRaises(NotFound):
+                await commands(self.staff).claim(self.change)
+
+        async def hold_transfer(session, ticket, event):
+            await deliver(session, ticket, event)
+            blocker = await session.scalar(sa.select(sa.func.pg_backend_pid()))
+            group.create_task(losing_claim())
+            await self.wait_for_blocked_writer(blocker)
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            with patch.object(work, "notify_managers", hold_transfer):
+                await self.manager_work.route(self.change | dict(department_id=self.other.id))
+        ticket = self.current()
+        self.assertEqual((ticket.department_id, ticket.assigned_to), (self.other.id, None))
+        self.assertEqual(len(ticket.history), 3)
+        self.assertIsNone(ticket.history[-1].assignment.new_assignee_id)
+        self.assertCountEqual([(n.kind, n.recipient_membership_id) for n in ticket.notifications],
+                              [("ROUTED", self.lead.id), ("ROUTED", self.receiving.id)])
+
     async def waiting_write(self, operation, member, failure):
-        # Hold the documented administrative lock until PostgreSQL itself
-        # reports a waiting shared lock. No timing assumptions about the task.
         self.db.scalar(sa.select(m.Hotel.id).where(m.Hotel.id == self.local.id).with_for_update())
         task = asyncio.create_task(operation)
         try:
             async with asyncio.timeout(10):
-                while not self.db.scalar(sa.text("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM pg_locks
-                        WHERE NOT granted AND locktype = 'transactionid'
-                        AND transactionid IN (
-                            SELECT transactionid FROM pg_locks WHERE pid = pg_backend_pid()
-                        )
-                    )
-                """)):
-                    await asyncio.sleep(0.01)
+                await self.wait_for_blocked_writer(self.db.scalar(sa.select(sa.func.pg_backend_pid())))
             self.close_membership(member)
             self.db.commit()
             with self.assertRaises(failure):
@@ -339,6 +361,28 @@ class WorkTests(BusinessFixture):
         other = await reads(self.manager).queue(self.site | dict(department_id=self.other.id))
         self.assertEqual([row.complaint_id for row in other.items], [sibling.id])
 
+    async def test_queue_rechecks_visibility_and_ownership_between_pages(self):
+        batch = await self.intake.submit_review(self.data | dict(
+            idempotency_key=uuid4(),
+            complaints=[self.item | dict(manual_request_key=uuid4()) for _ in range(6)]))
+        ids = [row.complaint_id for row in batch.complaints]
+        staff = reads(self.staff)
+        query = self.site | dict(assignment="unassigned", limit=3)
+        first = await staff.queue(query)
+        self.assertEqual([row.complaint_id for row in first.items], [self.ticket.id, self.key, ids[0]])
+        self.assertIsNotNone(first.next_cursor)
+        await self.manager_work.route(self.change | dict(
+            complaint_id=ids[1], department_id=self.other.id))
+        await self.lead_work.assign(self.change | dict(complaint_id=ids[2], assigned_to=self.staff.id))
+        hidden = self.db.get(m.Complaint, ids[3])
+        hidden.deleted_at, hidden.deleted_by = self.db.scalar(sa.select(sa.func.clock_timestamp())), self.manager.id
+        self.db.commit()
+        second = await staff.queue(query | dict(after=first.next_cursor))
+        self.assertEqual([row.complaint_id for row in second.items], ids[4:])
+        self.assertIsNone(second.next_cursor)
+        mine = await staff.queue(self.site | dict(assignment="mine"))
+        self.assertEqual([row.complaint_id for row in mine.items], [ids[2]])
+
     async def test_classification_incomplete_wrong_category_and_optional_category(self):
         wrong = self.save(m.ComplaintCategory(
             hotel_id=self.local.id, department_id=self.other.id, code="AC", name="Cooling"))
@@ -419,6 +463,59 @@ class WorkTests(BusinessFixture):
         self.assertEqual((ticket.sla_policy_id, ticket.response_due_at, ticket.due_at), (None,) * 3)
         self.assertEqual(ticket.history[-1].previous_values, correction.new_values)
 
+    async def test_reassessment_waits_for_concurrent_policy_replacement(self):
+        old = self.terms(60)
+        self.db.commit()
+        await self.lead_work.classify(self.change | self.classification)
+        self.db.scalar(sa.select(m.Hotel.id).where(m.Hotel.id == self.local.id).with_for_update())
+        old.is_active = False
+        self.db.flush()
+        replacement = self.terms(20)
+        request = self.change | dict(expected_event_number=4, reassess=True)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(self.lead_work.classify(request))
+            await self.wait_for_blocked_writer(self.db.scalar(sa.select(sa.func.pg_backend_pid())))
+            self.db.commit()
+        ticket = self.current()
+        self.assertEqual(ticket.sla_policy_id, replacement.id)
+        self.assertEqual(ticket.due_at, ticket.created_at + timedelta(minutes=20))
+        correction = ticket.history[-1]
+        self.assertEqual((correction.event_number, correction.event_type), (5, "CORRECTION"))
+        self.assertEqual(correction.previous_values["sla_policy_id"], str(old.id))
+        self.assertEqual(correction.new_values["sla_policy_id"], str(replacement.id))
+        self.assertTrue((await reads(self.lead).detail(self.lookup)).confirmed)
+
+    async def test_retired_category_survives_corrections_confirmation_and_reassessment(self):
+        self.terms(60)
+        self.db.commit()
+        classify = self.manager_work.classify
+        await classify(self.change | self.classification)
+        self.category.is_active = False
+        self.db.commit()
+        await classify(self.change | dict(expected_event_number=4, severity="CRITICAL"))
+        ticket = self.current()
+        self.assertEqual(ticket.category_id, self.category.id)
+        self.assertIsNone(ticket.due_at)
+        self.assertEqual(ticket.history[-1].previous_values["severity"], "HIGH")
+        self.assertNotIn("category_id", ticket.history[-1].new_values)
+        self.assertCountEqual([n.kind for n in ticket.notifications], ["ROUTED", "CRITICAL", "CRITICAL"])
+        await classify(self.change | dict(expected_event_number=5, confirm=True))
+        policy = self.terms(30, severity="CRITICAL")
+        self.db.commit()
+        await classify(self.change | dict(expected_event_number=6, reassess=True))
+        ticket = self.current()
+        self.assertEqual((ticket.category_id, ticket.sla_policy_id), (self.category.id, policy.id))
+        self.assertEqual(ticket.due_at, ticket.created_at + timedelta(minutes=30))
+        self.assertTrue((await reads(self.manager).detail(self.lookup)).confirmed)
+        transfer = self.change | dict(expected_event_number=7, department_id=self.other.id)
+        with self.assertRaises(InvalidInput):
+            await classify(transfer | dict(category_id=self.category.id))
+        await self.manager_work.route(transfer)
+        self.assertIsNone(self.current().category_id)
+        with self.assertRaises(InvalidInput):
+            await classify(self.change | dict(expected_event_number=9, department_id=self.team.id,
+                                               category_id=self.category.id))
+
     async def test_elapsed_legacy_snapshot_and_response_preserved(self):
         legacy = self.terms(60, kind=None)
         typed = self.terms(10)
@@ -478,6 +575,40 @@ class WorkTests(BusinessFixture):
         self.assertEqual(detail.critical_improvement_response_base,
                          ticket.created_at + timedelta(minutes=5))
 
+    async def test_critical_improvement_reentry_keeps_targets_and_distinct_event_notices(self):
+        improvement = self.terms(1440, "CRITICAL", "IMPROVEMENT")
+        operational = self.terms(60, "CRITICAL", "OPERATIONAL")
+        self.db.commit()
+        classify = self.lead_work.classify
+        await classify(self.change | dict(severity="CRITICAL", complaint_type="IMPROVEMENT"))
+        original = self.current()
+        first_event = original.history[-1].id
+        first_alerts = {n.id for n in original.notifications if n.kind == "CRITICAL"}
+        self.assertEqual(len(first_alerts), 2)
+        for seq, policy in ((3, operational), (4, improvement)):
+            await classify(self.change | dict(expected_event_number=seq,
+                                              complaint_type=policy.complaint_type))
+            ticket = self.current()
+            self.assertEqual(ticket.sla_policy_id, policy.id)
+            detail = await reads(self.lead).detail(self.lookup)
+            self.assertEqual(detail.critical_improvement_response_base,
+                             ticket.created_at + timedelta(minutes=5))
+            self.assertEqual(detail.critical_improvement_action_due_at,
+                             ticket.created_at + timedelta(days=1))
+            self.assertEqual(detail.due_at, ticket.created_at + timedelta(
+                minutes=policy.resolution_time_minutes))
+        exit_event, reentry = ticket.history[-2:]
+        self.assertEqual(exit_event.previous_values["complaint_type"], "IMPROVEMENT")
+        self.assertEqual(exit_event.new_values, reentry.previous_values)
+        self.assertEqual(reentry.new_values, exit_event.previous_values)
+        alerts = [n for n in ticket.notifications if n.kind != "ROUTED"]
+        self.assertEqual({n.id for n in alerts if n.kind == "CRITICAL"}, first_alerts)
+        self.assertCountEqual(
+            [(n.kind, n.history_event_id, n.recipient_membership_id) for n in alerts],
+            [(kind, event_id, member.id) for member in (self.manager, self.lead)
+             for kind, event_id in (("CRITICAL", first_event), ("IMPROVEMENT", reentry.id))],
+        )
+
     async def test_missing_critical_policy_keeps_fixed_targets_and_single_alert_kind(self):
         with self.assertLogs("app.business", "WARNING"):
             await self.lead_work.classify(self.change | dict(
@@ -524,6 +655,36 @@ class WorkTests(BusinessFixture):
         with self.assertRaises(NotFound):
             await commands(self.receiving).classify(self.change | dict(
                 expected_event_number=6, confirm=True, classification_issue_id=issue.id))
+
+    async def test_combined_transfer_correction_confirmation_rolls_back_flushed_writes(self):
+        await commands(self.staff).claim(self.change)
+        before = self.current()
+        history = [event.id for event in before.history]
+        notices = {notice.id for notice in before.notifications}
+        owner = before.assigned_to, before.assigned_by, before.assigned_at
+        request = self.change | dict(expected_event_number=3, department_id=self.other.id,
+                                     severity="CRITICAL", complaint_type="OPERATIONAL", confirm=True)
+        append = work.append_history
+        flushed = []
+
+        async def fail_after_confirmation(session, ticket, event, **kwargs):
+            await append(session, ticket, event, **kwargs)
+            flushed.append(event.event_type)
+            if event.event_type == "CLASSIFIED":
+                await session.execute(sa.text("SELECT 1 / 0"))
+
+        with patch.object(work, "append_history", fail_after_confirmation), self.assertRaises(BusinessError):
+            await self.manager_work.classify(request)
+        self.assertEqual(flushed, ["ASSIGNMENT", "CORRECTION", "CLASSIFIED"])
+        ticket = self.current()
+        self.assertEqual(ticket.department_id, self.team.id)
+        self.assertEqual((ticket.assigned_to, ticket.assigned_by, ticket.assigned_at), owner)
+        self.assertEqual((ticket.severity, ticket.complaint_type), (None, None))
+        self.assertEqual([event.id for event in ticket.history], history)
+        self.assertEqual({notice.id for notice in ticket.notifications}, notices)
+        result = await self.manager_work.classify(request)
+        self.assertEqual(result.event_number, 6)
+        self.assertTrue((await reads(self.receiving).detail(self.lookup)).confirmed)
 
     async def test_history_notification_and_commit_failures_are_atomic(self):
         engine = business_engine.sync_engine

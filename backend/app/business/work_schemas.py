@@ -5,16 +5,15 @@ from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import (
-    AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, UUID4, model_validator,
+    AwareDatetime, BaseModel, Field, StrictBool, UUID4, model_validator,
 )
 
 from app.models.enums import ComplaintType, SeverityLevel
 
-from .schemas import ComplaintLookup, ComplaintSummary, Lookup, Text
+from .schemas import ComplaintLookup, ComplaintSummary, DomainInput, Lookup, Text
 
 
 class Change(ComplaintLookup):
-    model_config = ConfigDict(hide_input_in_errors=True)
     expected_event_number: int = Field(strict=True, ge=1)
     reason: Text = Field(repr=False)
 
@@ -50,7 +49,7 @@ class ChangeReceipt(BaseModel, frozen=True):
     event_number: int
 
 
-class QueueCursor(BaseModel, frozen=True, extra="forbid"):
+class QueueCursor(DomainInput):
     created_at: AwareDatetime
     complaint_id: UUID4
 

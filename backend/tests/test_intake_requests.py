@@ -7,8 +7,9 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 from app.business.errors import Conflict, InvalidInput
-from app.business.intake_requests import AddComplaint, SubmitReview, fingerprint
+from app.business.intake_requests import AddComplaint, ManualComplaint, SubmitReview, fingerprint
 from app.business.policies import Actor, RoleCode
+from app.models.enums import AnalysisStatus, ComplaintStatus
 
 
 class IntakeRequestTests(unittest.TestCase):
@@ -61,6 +62,39 @@ class IntakeRequestTests(unittest.TestCase):
                 SubmitReview.parse(self.data | dict(complaints=[self.item | values]))
         with self.assertRaises(InvalidInput):
             AddComplaint.parse(dict(hotel_id=uuid4(), review_id=uuid4(), complaint=self.item))
+
+    def test_model_instances_follow_the_same_schema_as_dictionaries(self):
+        class WorkflowTicket(ManualComplaint):
+            status: ComplaintStatus = ComplaintStatus.PENDING_APPROVAL
+
+        class CompletedReview(SubmitReview):
+            analysis_status: AnalysisStatus = AnalysisStatus.COMPLETED
+
+        accepted = ManualComplaint(**self.item)
+        later = dict(hotel_id=self.data["hotel_id"], review_id=uuid4(), expected_complaint_ids=[])
+        self.assertEqual(SubmitReview.parse(self.data | dict(complaints=[accepted])),
+                         SubmitReview.parse(self.data))
+        self.assertEqual(AddComplaint.parse(later | dict(complaint=accepted)).complaint, accepted)
+        for item in (WorkflowTicket(**self.item),
+                     accepted.model_copy(update=dict(status="RESOLVED")),
+                     accepted.model_copy(update=dict(description="   ")),
+                     ManualComplaint.model_construct(**self.item, department_id="invalid")):
+            with self.subTest(operation="submit", model=type(item)), self.assertRaises(InvalidInput):
+                SubmitReview.parse(self.data | dict(complaints=[item]))
+            with self.subTest(operation="add", model=type(item)), self.assertRaises(InvalidInput):
+                AddComplaint.parse(later | dict(complaint=item))
+        with self.assertRaises(InvalidInput):
+            SubmitReview.parse(CompletedReview(**self.data))
+
+    def test_malformed_unicode_is_rejected_before_fingerprinting(self):
+        for field in ("original_text", "external_review_id", "title", "description", "location"):
+            bad = {field: "private\ud800"}
+            if field in ("title", "description", "location"):
+                bad = dict(complaints=[self.item | bad])
+            with self.subTest(field=field):
+                with self.assertRaises(InvalidInput) as error:
+                    SubmitReview.parse(self.data | bad)
+                self.assertFalse(error.exception.args)
 
     def test_versioned_fingerprints(self):
         actor = Actor(uuid4(), uuid4(), self.data["hotel_id"], None, RoleCode.HOTEL_MANAGER)

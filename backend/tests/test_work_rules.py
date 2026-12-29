@@ -7,7 +7,7 @@ from uuid import uuid4
 from app.business.classification import evidence
 from app.business.errors import InvalidInput
 from app.business.events import critical_notice
-from app.business.work_schemas import Assignment, Change, Classification, QueueLookup, Routing
+from app.business.work_schemas import Assignment, Change, Classification, QueueCursor, QueueLookup, Routing
 from app.models import ComplaintHistory
 
 
@@ -18,7 +18,8 @@ class WorkRuleTests(unittest.TestCase):
 
     def test_stale_guard_reason_and_forbidden_fields(self):
         for fields in (dict(expected_event_number=0), dict(expected_event_number=True),
-                       dict(reason=" "), dict(reason="\x00"), dict(actor_id=uuid4()),
+                       dict(reason=" "), dict(reason="\x00"), dict(reason="private\udfff"),
+                       dict(actor_id=uuid4()),
                        dict(assigned_to=uuid4()), dict(status="RESOLVED"), dict(assigned_by=uuid4())):
             with self.subTest(fields=fields), self.assertRaises(InvalidInput):
                 Change.parse(self.data | fields)
@@ -41,6 +42,7 @@ class WorkRuleTests(unittest.TestCase):
 
     def test_queue_limits_filter_and_aware_cursor(self):
         for fields in (dict(limit=0), dict(limit=101), dict(limit=True), dict(assignment="staff"),
+                       dict(after=QueueCursor.model_construct(created_at="bad", complaint_id=uuid4())),
                        dict(after=dict(created_at="2026-01-01T00:00:00", complaint_id=uuid4())),
                        dict(user_id=uuid4())):
             with self.subTest(fields=fields), self.assertRaises(InvalidInput):

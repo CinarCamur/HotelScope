@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 133 discoverable tests, including 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 21 [intake](../backend/tests/test_intake.py), 19 [complaint work](../backend/tests/test_work.py), four [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 144 discoverable tests, including 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -82,8 +82,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 87 isolated tests. The five health tests use the configured
-database. The other 41 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 96 isolated tests. The five health tests use the configured
+database. The other 43 tests are offline, including in-memory upgrade and downgrade SQL
 generation. Neither opt-in migration module matches the discovery pattern.
 
 The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
@@ -146,9 +146,9 @@ The current suite also covers scoped reads, manual intake, replay, classificatio
 | A1–A3 | Review interpretation, two-layer routing, thresholds and safe failure handling |
 | A4–A6 | Reanalysis, matching, manual decisions and comparison with prior work |
 | C1–C3 | Worker claims, expiry, retry and reconciliation races |
-| C4–C5 | Assignment versus transfer tested. Status races and repair on reopening remain planned |
+| C4–C5 | Assignment versus transfer, a claim blocked behind a transfer and rollback of a combined transfer and classification are tested. Status races and repair on reopening remain planned |
 | C6 | Tests verify service rollback on second history, notice and commit failures, retry and isolation from independent readers. Worker dispatch remains deferred. |
 | C7–C9 | Manual replay and concurrent creation covered. Prediction acceptance remains planned |
 | S1–S2 | Authorization, redaction, visibility, suspension and restoration |
-| S3 | Reassessment and target evidence tested. Interval scoring and reporting remain planned |
+| S3 | Tests cover reassessment during policy replacement, retired categories and Critical Improvement re-entry. Interval scoring and reporting remain planned |
 | S4–S5 | Role eligibility, note visibility and receptionist permissions |

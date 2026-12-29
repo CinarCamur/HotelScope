@@ -185,7 +185,9 @@ async def _classify(
         confirm, reassess = request.confirm, request.reassess
         if confirm and None in (department, severity, kind):
             raise InvalidInput()
-    await validate_route(session, actor.hotel_id, department, category)
+    # A retired category can stay on existing work, but cannot move with it.
+    selected_category = category if moving or category != ticket.category_id else None
+    await validate_route(session, actor.hotel_id, department, selected_category)
 
     correction = {}
     if category != ticket.category_id:

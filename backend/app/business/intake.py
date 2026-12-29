@@ -87,6 +87,7 @@ async def _submit(
         raise AccessDenied()
     if actor.role == RoleCode.RECEPTIONIST and any(
         item.model_fields_set & {"category_id", "severity", "complaint_type"}
+        or item.category_id is not None or item.severity is not None or item.complaint_type is not None
         for item in request.complaints
     ):
         raise AccessDenied()
@@ -97,7 +98,12 @@ async def _submit(
     if actor.role != RoleCode.HOTEL_MANAGER:
         query = query.where(Review.created_by == actor.membership_id)
     review = await session.scalar(query.with_for_update())
-    original = request.model_dump(exclude={"complaints"})
+    original = dict(
+        hotel_id=actor.hotel_id, source_id=request.source_id, idempotency_key=request.idempotency_key,
+        external_review_id=request.external_review_id, original_text=request.original_text,
+        rating=request.rating, rating_scale=request.rating_scale, language_code=request.language_code,
+        reviewed_at=request.reviewed_at, stay_status=request.stay_status,
+    )
     if review is not None:
         if review.created_by != actor.membership_id or any(
             getattr(review, key) != value for key, value in original.items()
@@ -127,6 +133,10 @@ async def _submit(
             ReviewSource.id == request.source_id, ReviewSource.is_active,
         )):
             raise InvalidInput()
+        # Validate the full batch before any reservation can affect the outcome.
+        # The shared hotel lock keeps these selections stable through insertion.
+        for item in request.complaints:
+            await validate_route(session, actor.hotel_id, item.department_id, item.category_id)
         instant = await session.scalar(select(func.clock_timestamp()))
         review = Review(**original, created_by=actor.membership_id, created_at=instant)
         session.add(review)
@@ -168,6 +178,7 @@ async def _add(
         ).order_by(Complaint.id))).all()
         if lookup_only or sorted(request.expected_complaint_ids) != list(current):
             raise Conflict()
+        await validate_route(session, actor.hotel_id, item.department_id, item.category_id)
         instant = await session.scalar(select(func.clock_timestamp()))
         ticket = await _create(session, actor, review, item, instant, is_intake=False)
     return ComplaintSummary(complaint_id=ticket.id, status=ticket.status)
@@ -188,10 +199,12 @@ async def _create(
     session: AsyncSession, actor: Actor, review_id: UUID, item: ManualComplaint,
     instant: datetime, *, is_intake: bool,
 ) -> Complaint:
-    await validate_route(session, actor.hotel_id, item.department_id, item.category_id)
     ticket = Complaint(
         **await policy_snapshot(session, actor.hotel_id, instant, item.severity, item.complaint_type),
-        **item.model_dump(), hotel_id=actor.hotel_id, review_id=review_id,
+        hotel_id=actor.hotel_id, review_id=review_id, manual_request_key=item.manual_request_key,
+        title=item.title, description=item.description, location=item.location,
+        department_id=item.department_id, category_id=item.category_id,
+        severity=item.severity, complaint_type=item.complaint_type,
         created_by=actor.membership_id, created_at=instant, is_intake=is_intake,
         manual_request_version=2,
         manual_request_hash=fingerprint(item, actor, review_id, is_intake=is_intake, version=2),

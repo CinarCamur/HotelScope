@@ -15,7 +15,10 @@ from app.business import intake
 from app.business.errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFound
 from app.business.events import append_history, notify_managers
 from app.business.intake import IntakeService
+from app.business.intake_requests import ManualComplaint
 from app.business.sessions import business_engine, sessions
+from app.business.work import WorkService
+from app.models.enums import ComplaintStatus, ComplaintType, SeverityLevel
 from tests.test_business_access import BusinessFixture, SyntheticIdentity, service
 
 
@@ -142,6 +145,47 @@ class IntakeTests(BusinessFixture):
         with self.assertRaises(NotFound):
             await service(self.reception).receipt(self.review_lookup | dict(review_id=receipt.review_id))
 
+    async def test_reception_cannot_supply_implicit_classification_or_workflow_state(self):
+        class CriticalTicket(ManualComplaint):
+            severity: SeverityLevel = SeverityLevel.CRITICAL
+
+        class PendingTicket(ManualComplaint):
+            status: ComplaintStatus = ComplaintStatus.PENDING_APPROVAL
+
+        for item in (CriticalTicket(**self.linen),
+                     ManualComplaint.model_construct(**self.linen, _fields_set=set(self.linen),
+                                                     complaint_type=ComplaintType.IMPROVEMENT)):
+            with self.assertRaises(AccessDenied):
+                await self.receptionist.submit_review(self.data | dict(complaints=[item]))
+        with self.assertRaises(InvalidInput):
+            await self.receptionist.submit_review(self.data | dict(complaints=[PendingTicket(**self.ac)]))
+        self.assert_no_batch()
+        receipt = await self.receptionist.submit_review(self.data | dict(
+            complaints=[ManualComplaint(**self.linen), ManualComplaint(**self.ac)]))
+        self.assertEqual(receipt, await self.receptionist.submit_review(self.data))
+        self.assertTrue(all(row.status == "OPEN" for row in receipt.complaints))
+
+    async def test_invalid_route_precedes_external_and_child_reservations(self):
+        stranger = self.member("RECEPTIONIST", self.team)
+        self.db.commit()
+        early, late = sorted([uuid4(), uuid4()])
+        reserved = self.ac | dict(manual_request_key=early)
+        await self.receptionist.submit_review(self.data | dict(
+            external_review_id="reserved", complaints=[self.linen, reserved]))
+        submit = writer(stranger).submit_review
+        # The reserved item sorts before the invalid item in insertion order.
+        invalid = issue(department_id=uuid4(), manual_request_key=late)
+        for external, first in (("unused", issue()), ("reserved", issue()), ("unused", reserved)):
+            request = self.data | dict(idempotency_key=uuid4(), external_review_id=external,
+                                       complaints=[first, invalid])
+            with self.subTest(external=external), self.assertRaises(InvalidInput):
+                await submit(request)
+        self.assertEqual(len(self.rows(m.Review)), 2)
+        self.assertEqual(len(self.rows(m.Complaint)), 3)
+        self.assertEqual(len(self.rows(m.Notification)), 2)
+        with self.assertRaises(InvalidInput):
+            await self.hotel_manager.add_complaint(self.later | dict(complaint=invalid))
+
     async def test_isolation_and_selection(self):
         foreign = self.save(m.Department(hotel_id=self.foreign.id, code="LINEN", name="Linen"))
         retired = self.department("RETIRED")
@@ -267,6 +311,43 @@ class IntakeTests(BusinessFixture):
         self.db.commit()
         with self.assertRaises(Conflict):
             await submit(data)
+
+    async def test_standalone_v1_replay_after_transfer_and_reclassification(self):
+        category = self.save(m.ComplaintCategory(
+            hotel_id=self.local.id, department_id=self.team.id, code="BED", name="Bed"))
+        item = issue(department_id=self.team.id, category_id=category.id, severity="HIGH")
+        payload = (f'[1,"{self.local.id}","{self.review.id}","{self.manager.id}",'
+                   f'false,"Sheets","Stained","{self.team.id}","{category.id}","HIGH",null]')
+        digest = hashlib.sha256(payload.encode()).digest()
+        ticket = self.save(m.Complaint(
+            **item, hotel_id=self.local.id, review_id=self.review.id, created_by=self.manager.id,
+            is_intake=False, manual_request_version=1, manual_request_hash=digest))
+        event = dict(hotel_id=self.local.id, complaint_id=ticket.id, changed_by=self.manager.id,
+                     created_at=ticket.created_at, evidence_version=1)
+        self.save(m.ComplaintHistory(**event, event_number=1, event_type="STATUS", new_status="OPEN"))
+        route = self.save(m.ComplaintHistory(
+            **event, event_number=2, event_type="ASSIGNMENT", reason="Original team"))
+        self.save(m.ComplaintAssignmentHistory(
+            id=route.id, hotel_id=self.local.id, new_department_id=self.team.id))
+        self.db.commit()
+        await WorkService(SyntheticIdentity(self.manager.user_id)).classify(dict(
+            hotel_id=self.local.id, complaint_id=ticket.id, expected_event_number=2,
+            department_id=self.other.id, severity="LOW", complaint_type="OPERATIONAL",
+            reason="Repaired by the other team", confirm=True))
+        category.is_active = False
+        self.db.commit()
+        # The old list is stale. Matching the original request must take precedence.
+        add = self.hotel_manager.add_complaint
+        result = await add(self.later | dict(complaint=item))
+        self.assertEqual(result.complaint_id, ticket.id)
+        for change in (dict(severity="LOW"), dict(location="Room A"), dict(complaint_type="OPERATIONAL")):
+            with self.assertRaises(Conflict):
+                await add(self.later | dict(complaint=item | change))
+        self.db.refresh(ticket)
+        self.assertEqual((ticket.department_id, ticket.category_id, ticket.severity),
+                         (self.other.id, None, "LOW"))
+        self.assertEqual((ticket.manual_request_version, ticket.manual_request_hash), (1, digest))
+        self.assertEqual((len(ticket.history), len(ticket.notifications)), (5, 1))
 
     async def test_typed_snapshot_and_alert_recipient_scope(self):
         other_manager = self.member("HOTEL_MANAGER")

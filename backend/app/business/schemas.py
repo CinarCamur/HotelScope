@@ -13,14 +13,24 @@ from .errors import InvalidInput
 def nonblank(value: str) -> str:
     if not value.strip() or "\x00" in value:
         raise ValueError("Invalid text")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("Invalid text") from None
     return value
 
 
 Text = Annotated[str, AfterValidator(nonblank)]
 
 
-class Lookup(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class DomainInput(BaseModel):
+    # Internal callers may pass pre-built models, including unchecked copies.
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, revalidate_instances="always",
+    )
+
+
+class Lookup(DomainInput):
     hotel_id: UUID4
 
     @classmethod

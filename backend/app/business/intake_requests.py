@@ -9,7 +9,7 @@ from typing import Annotated, Self
 from uuid import UUID
 
 from pydantic import (
-    AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints,
+    AfterValidator, AwareDatetime, Field, StringConstraints,
     UUID4, field_validator, model_validator,
 )
 
@@ -17,14 +17,13 @@ from app.models.enums import ComplaintType, SeverityLevel, StayStatus
 
 from .errors import Conflict
 from .policies import Actor
-from .schemas import Lookup, ReviewLookup, Text, nonblank
+from .schemas import DomainInput, Lookup, ReviewLookup, Text, nonblank
 
 Location = Annotated[str, StringConstraints(strip_whitespace=True, max_length=120),
                      AfterValidator(nonblank)]
 
 
-class ManualComplaint(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+class ManualComplaint(DomainInput):
     manual_request_key: UUID4
     title: Text = Field(max_length=200, repr=False)
     description: Text = Field(repr=False)
@@ -42,7 +41,6 @@ class ManualComplaint(BaseModel):
 
 
 class SubmitReview(Lookup):
-    model_config = ConfigDict(hide_input_in_errors=True)
     idempotency_key: UUID4
     source_id: UUID4
     original_text: Text = Field(repr=False)
