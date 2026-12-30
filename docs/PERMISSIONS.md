@@ -61,6 +61,8 @@ The [note service](BUSINESS_LOGIC.md#internal-notes) implements the matrix above
 
 ## Information boundaries
 
+The [4.4A session interface](AUTHENTICATION.md#session-database-interface) gives only the authentication login access to session mutations and digest lookup. The business login can check a server-bound session UUID and user UUID through a boolean function. Existing restricted User fields and all hotel checks remain unchanged. An eligible account without memberships receives no hotel access. Operator credentials stay outside the runtime.
+
 Milestone 3.8.2 adds `cleanup_required` to [queues and details](BUSINESS_LOGIC.md#complaint-work-and-queues). It flags active or pending work with an ineligible owner or unavailable evidence for authorized managers. Staff always receive false. Pending work with contradictory evidence is frozen and has no actionable proposal reference. The flag derives from the current condition, so reading a notification cannot dismiss it. Managers must investigate the retained assignment and evidence before normal work can resume. No service rewrites immutable events or grants extra repair privileges.
 
 Milestone 3.6 adds first response, final deadline, pending submission ID and a frozen-work flag to scoped queues and details. The flag identifies pending work with a disabled owner or no independent reviewer. Milestone 3.7 includes [SLA timing](SLA.md#reading-results) in the same hotel and team projections. These projections omit proposal text, interim measures, action plans, decision reasons, delivery recipients and historical memberships. Receptionist receipts remain unchanged. The internal periodic evaluator has no user-facing lookup or authority to change lifecycle evidence.

@@ -1,19 +1,19 @@
 # Isolated database integrity tests
 
-Use `backend` for complete discovery at v1.4 head, `safeguards` and `history` for the historical revisions and the [authentication migration tests](#authentication-migration-tests) for the v1.4 transition. Do not combine these projects with development Compose.
+Use `backend` for complete discovery at the session head, `safeguards` and `history` for the historical revisions and the [authentication migration tests](#authentication-migration-tests) for the v1.4 transition. Do not combine these projects with development Compose.
 
 Run from the repository root with Docker Compose. Choose **one** suite per fresh project.
 Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 and v1.3 to released v1.4, Alembic check and all 383 discoverable tests, including 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all 401 discoverable tests, including 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
 ### Authentication migration tests
 
-Use one fresh project per suite. The [v1.4 tests](../backend/tests/migration_v14.py) and [archive tests](../backend/tests/migration_recovery.py) require matching project markers and verified empty sources. Only safeguards, v14.* and recovery.* receive the disposable administrator secret in the test container.
+Use one fresh project per suite. The [v1.4 tests](../backend/tests/migration_v14.py) and [archive tests](../backend/tests/migration_recovery.py) require matching project markers and verified empty sources. Only safeguards, v14.*, sessions.* and recovery.* receive the disposable administrator secret in the test container.
 
 | Suite | Required result |
 | --- | --- |
@@ -21,14 +21,18 @@ Use one fresh project per suite. The [v1.4 tests](../backend/tests/migration_v14
 | `v14.RoundTrip` | HS42C-R09. Use an explicitly administrator-owned public schema. Compare catalogs before and after seed-only detach and downgrade, historical reversal, reinstall and release. Execute offline SQL in both directions. |
 | `v14.Populated` | HS42C-R07/R08/R10. Interrupt after trigger creation and again after the revision update, compare parent state and retry. Compare 88 rows in 19 tables, reproduce physical ORM DDL in a rollback-only schema, check real restricted connections, effective grants, functions, terminal boundaries and populated detach denial. |
 | `v14.Credentials` | HS42C-R05/R06. Reject missing, empty, duplicate and stale settings. Compare state after each failure, interrupt login creation, retry all four phases and recheck release. |
+| `sessions.Transition` | [Session migration](../backend/tests/migration_sessions.py) staged offline upgrade, release, refusal before detach and exact seed-only offline reversal. |
+| `sessions.Released` | Released populated v1.4, injected failure after revision update, rollback and retry, all table data, ACLs, drift, failed LOGIN audit and populated detach refusal. |
+| `recovery.Sessions` | Restore a released session archive. Verify invalidation, evidence, failure rollback and catalog drift at head. |
+| `recovery.Staged` | Restore staged head, reject the wrong phase and require explicit release after invalidation. |
 | `recovery.Parent` | HS42C-R01/R03/R11. Restore 90 historical rows including active, inactive and deleted accounts. Compare a reparsed pristine catalog, prepare, upgrade and release. Require preserved fields and null activation. |
 | `recovery.Released` | HS42C-R02/R03/R04/R12. Restore a released archive. Exercise wrong phase and interrupted invalidation, compare all rows, cancel outstanding proofs, retain terminal evidence, check read-only validity and reject altered checks, indexes, grants, routines and triggers. |
 
-The archive suites use [the same helper](../backend/archive.sh) as [developer recovery](../README.md#logical-recovery-for-v13-and-v14). Each creates a custom-format dump, transfers it through a private temporary file and restores to a separate template0 database inside its disposable cluster. The test then runs the recovery and verification functions against that copy. The source schema reparse is rolled back. The two archives and direct CLI recovery were exercised with Windows PowerShell and PostgreSQL 17.12 on Linux x86-64. macOS and ARM64 remain untested.
+The archive suites use [the same helper](../backend/archive.sh) as [developer recovery](../README.md#logical-recovery-for-v13-and-v14). Each creates a custom-format dump, transfers it through a private temporary file and restores to a separate template0 database inside its disposable cluster. The test then runs the recovery and verification functions against that copy. The source schema reparse is rolled back. The historical suites verify the restored v1.4 catalog and unfiltered metadata before upgrading to head. All four archive cases were exercised with Windows PowerShell and PostgreSQL 17.12 on Linux x86-64. macOS and ARM64 remain untested.
 
-The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `c47f1a9e62bd` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
+The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `d8b74f213ea6` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
 
-The nine projects cover **404 distinct Python tests** (383 discovery, eight historical migration, eleven v1.4 migration and two archive tests). The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 410. Reruns, subtests and additional SQL probes do not increase this count.
+The thirteen projects cover **428 distinct Python tests** (401 discovery, eight historical migration, eleven v1.4 migration, four session migration and four archive tests). The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 434. Reruns, subtests and additional SQL probes do not increase this count.
 
 Use [compose.integrity.yaml](../compose.integrity.yaml) on its own. It has a private
 network, no published ports, read-only source mounts and PostgreSQL 17 storage in tmpfs.
@@ -40,7 +44,7 @@ Use a fresh shell. The commands generate test credentials in the process environ
 
 ```powershell
 $suite = 'backend'  # Select one suite from the tables above.
-if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated', 'v14.Credentials', 'recovery.Parent', 'recovery.Released') { throw "Unknown suite" }
+if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated', 'v14.Credentials', 'sessions.Transition', 'sessions.Released', 'recovery.Parent', 'recovery.Released', 'recovery.Sessions', 'recovery.Staged') { throw "Unknown suite" }
 $env:INTEGRITY_ID = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_ADMIN_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_APP_PASSWORD = [guid]::NewGuid().ToString('N')
@@ -62,11 +66,11 @@ try {
         if ($LASTEXITCODE) { throw "Provisioning failed" }
         $options = @('-e', "MIGRATION_TEST_ID=$env:INTEGRITY_ID")
         if ($suite -eq 'safeguards') { $options += @('-e', 'INTEGRITY_ADMIN_PASSWORD') }
-        if ($suite -like 'v14.*' -or $suite -like 'recovery.*') {
+        if ($suite -like 'v14.*' -or $suite -like 'sessions.*' -or $suite -like 'recovery.*') {
             $options += @('-e','INTEGRITY_ADMIN_PASSWORD','-e','INTEGRITY_AUTH_PASSWORD','-e','INTEGRITY_OPERATOR_PASSWORD')
         }
         if ($suite -like 'recovery.*') {
-            $state = if ($suite -eq 'recovery.Parent') { 'v13' } else { 'released' }
+            $state = if ($suite -eq 'recovery.Parent') { 'v13' } else { $suite.Split('.')[1].ToLowerInvariant() }
             $archive = [IO.Path]::GetTempFileName()
             docker compose @compose run --rm --no-deps -T @options test python -m tests.migration_recovery $state
             if ($LASTEXITCODE) { throw "Fixture failed" }
@@ -98,7 +102,7 @@ try {
 (
     set -eu
     suite=backend  # Select one suite from the tables above.
-    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated|v14.Credentials|recovery.Parent|recovery.Released) ;; *) exit 2 ;; esac
+    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated|v14.Credentials|sessions.Transition|sessions.Released|recovery.Parent|recovery.Released|recovery.Sessions|recovery.Staged) ;; *) exit 2 ;; esac
     export INTEGRITY_ID="$(openssl rand -hex 16)"
     export INTEGRITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
     export INTEGRITY_APP_PASSWORD="$(openssl rand -hex 24)"
@@ -122,11 +126,16 @@ try {
             set -- "$@" -e INTEGRITY_ADMIN_PASSWORD
         fi
         case "$suite" in
-            v14.*|recovery.*) set -- "$@" -e INTEGRITY_ADMIN_PASSWORD -e INTEGRITY_AUTH_PASSWORD -e INTEGRITY_OPERATOR_PASSWORD ;;
+            v14.*|sessions.*|recovery.*) set -- "$@" -e INTEGRITY_ADMIN_PASSWORD -e INTEGRITY_AUTH_PASSWORD -e INTEGRITY_OPERATOR_PASSWORD ;;
         esac
         case "$suite" in
             recovery.*)
-                if [ "$suite" = recovery.Parent ]; then state=v13; else state=released; fi
+                case "$suite" in
+                    recovery.Parent) state=v13 ;;
+                    recovery.Released) state=released ;;
+                    recovery.Sessions) state=sessions ;;
+                    recovery.Staged) state=staged ;;
+                esac
                 archive="$(mktemp)"
                 integrity_compose run --rm --no-deps -T "$@" test python -m tests.migration_recovery "$state"
                 integrity_compose cp backend/archive.sh integrity-db:/tmp/archive.sh
@@ -144,7 +153,7 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 288 isolated tests. The five health tests use the configured
+without `INTEGRITY_ID` skips 306 isolated tests. The five health tests use the configured
 database. The other 90 tests are offline, including in-memory upgrade and downgrade SQL
 generation. No opt-in migration module matches the discovery pattern.
 
@@ -175,6 +184,10 @@ The service uses real restricted connections. The guarded migrator supplies inde
 
 To reproduce the [password measurements](AUTHENTICATION.md#internal-credential-service), use a fresh backend project with the same build and cleanup. Replace only the backend run line with `docker compose @compose run --rm --no-deps -T test python -m tests.benchmark_passwords` in PowerShell or `integrity_compose run --rm --no-deps -T test python -m tests.benchmark_passwords` in the macOS block. The [benchmark](../backend/tests/benchmark_passwords.py) uses generated input without a database and prints only platform and aggregate measurements. Record native versus emulated execution separately.
 
+### Session checks
+
+The [database contract](AUTHENTICATION.md#session-database-interface) runs under the actual application and authentication logins. Use the backend block with `python -m unittest -v tests.test_session_functions` after the test service for a focused run. A guarded migrator arranges synthetic lifetimes and competing account changes. Tests observe the exact blocked backend via `pg_blocking_pids`, including expiry while waiting. Equality uses the same private window predicate as the live functions with fixed arguments. No runtime clock override exists. The simulated password change exercises the future transaction boundary only.
+
 ### Opt-in migration checks
 
 All opt-in migration suites require matching `INTEGRITY_ID` and `MIGRATION_TEST_ID` and an empty
@@ -182,7 +195,7 @@ disposable public schema. Run provision alone first. The `--no-deps` flag on the
 prevents the standard setup from installing the schema first. Never reuse a project
 or run these modules against a development database.
 
-The `safeguards`, `v14.*` and `recovery.*` suites explicitly pass the disposable administrator password to the test runner. The administrator creates temporary privilege and trigger drift inside transactions
+The `safeguards`, `v14.*`, `sessions.*` and `recovery.*` suites explicitly pass the disposable administrator password to the test runner. The administrator creates temporary privilege and trigger drift inside transactions
 that roll back. Migration guards run as the migrator. The suite compares visible definitions,
 grants and seeds across `a137d82f0c49 → b83c29e41f06 → a137d82f0c49 → b83c29e41f06`
 without relying on the migration's signatures or physical object identifiers.

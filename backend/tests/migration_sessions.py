@@ -1,0 +1,162 @@
+"""Opt-in successor checks. Each class gets a fresh disposable PG17 project."""
+
+import io
+import os
+from unittest.mock import patch
+from uuid import uuid4
+
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from alembic.migration import MigrationContext
+
+import provision
+from tests.isolated import check_server
+from tests.migration_recovery import SESSIONS, records
+from tests.migration_safeguards import OWNER, TARGET
+from tests.migration_v14 import (
+    ADMIN, APP, AUTH, ENCODING, HEAD, OPERATOR, ROUTINES, Environment, HistoricalFixture,
+)
+from tests.schema_contract import assert_privileges
+from tests.test_session_functions import ISSUE, digest
+
+
+class Transition(Environment):
+    def test_staged_offline_round_trip_and_guarded_downgrade(self):
+        self.install(TARGET)
+        self.phase("prepare")
+        self.migrate(HEAD)
+
+        def offline(action, start, end):
+            output = io.StringIO()
+            action(Config("alembic.ini", output_buffer=output), f"{start}:{end}", sql=True)
+            with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                check_server(conn, OWNER)
+                conn.exec_driver_sql(output.getvalue())
+                self.assertEqual(MigrationContext.configure(conn).get_current_revision(), end)
+
+        before = self.state()
+        offline(command.upgrade, HEAD, SESSIONS)
+        with self.engine.connect() as conn:
+            self.assertFalse(conn.exec_driver_sql("""
+                SELECT bool_or(has_function_privilege('hotelscope_auth',oid,'EXECUTE'))
+                FROM pg_proc WHERE pronamespace='public'::regnamespace
+            """).scalar_one())
+        self.phase("release")
+        self.phase("verify")
+        with patch("sqlalchemy.create_engine", return_value=self.engine), self.assertRaises(sa.exc.DBAPIError):
+            command.downgrade(Config("alembic.ini"), HEAD)
+        self.phase("detach")
+        self.phase("detach")
+        offline(command.downgrade, SESSIONS, HEAD)
+        self.assertEqual(before, self.state())
+        self.migrate(TARGET)
+
+
+class Released(HistoricalFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.populate_parent()
+        cls.phase("prepare")
+        cls.migrate(HEAD)
+        cls.phase("release")
+        with cls.engine.begin() as conn:
+            cls.user = conn.exec_driver_sql("""
+                UPDATE users SET activated_at=clock_timestamp(), password_hash=%s
+                WHERE email='STAFF@example.invalid' RETURNING id
+            """, (ENCODING,)).scalar_one()
+            cls.previous = digest()
+            conn.exec_driver_sql("""
+                INSERT INTO auth_sessions VALUES (gen_random_uuid(),%s,%s,now(),now(),
+                    now()+interval '30 min', now()+interval '8 hours',NULL,NULL);
+            """, (cls.user, cls.previous))
+            conn.exec_driver_sql("""
+                INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome,subject_user_id)
+                VALUES (gen_random_uuid(),now(),gen_random_uuid(),'LOGIN','SUCCESS',%s)
+            """, (cls.user,))
+            conn.exec_driver_sql("""
+                INSERT INTO auth_tokens(id,user_id,purpose,token_digest,created_at,expires_at)
+                VALUES (gen_random_uuid(),%s,'PASSWORD_RESET',%s,now(),now()+interval '1h')
+            """, (cls.user, digest()))
+            cls.before = records(conn)
+
+        def interrupt(conn, cursor, statement, parameters, context, many):
+            if "UPDATE alembic_version" in statement:
+                conn.exec_driver_sql("SELECT 1/0")
+
+        with patch("sqlalchemy.create_engine", return_value=cls.engine):
+            case = cls()
+            original = case.state()
+            sa.event.listen(cls.engine, "after_cursor_execute", interrupt)
+            try:
+                command.upgrade(Config("alembic.ini"), SESSIONS)
+            except sa.exc.DBAPIError as exc:
+                if exc.orig.sqlstate != "22012":
+                    raise
+            else:
+                raise AssertionError("Missing injected migration failure")
+            finally:
+                sa.event.remove(cls.engine, "after_cursor_execute", interrupt)
+            if case.state() != original:
+                raise AssertionError("Failed migration changed the released parent")
+            command.upgrade(Config("alembic.ini"), SESSIONS)
+        cls.phase("verify")
+        cls.phase("baseline")
+
+    def test_populated_preservation_and_detach_refusal(self):
+        with self.engine.connect() as conn:
+            self.assertTrue(all(self.before.values()))
+            self.assertTrue(records(conn) == self.before, "Changed historical records")
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("detach")
+        self.phase("verify")
+
+    def test_exact_privileges_and_drift(self):
+        allowed = ROUTINES | dict.fromkeys((
+            "auth_session_issue", "auth_session_lookup", "auth_session_credential",
+            "auth_session_touch", "auth_session_logout", "auth_session_logout_all",
+        ), AUTH) | dict.fromkeys(("auth_window_open", "auth_lock_session", "auth_end_sessions"))
+        for role in (APP, AUTH, OPERATOR):
+            with self.login(role).connect() as conn:
+                assert_privileges(self, conn, revision=SESSIONS, role=role)
+                rows = conn.exec_driver_sql("""
+                    SELECT proname,proowner::regrole::text,prosecdef,proconfig,
+                           has_function_privilege(oid,'EXECUTE'),
+                           has_function_privilege(oid,'EXECUTE WITH GRANT OPTION')
+                    FROM pg_proc WHERE pronamespace='public'::regnamespace
+                """).all()
+                self.assertCountEqual([r[0] for r in rows], allowed.keys())
+                for name, *fields in rows:
+                    self.assertEqual(fields, [OWNER, allowed[name] is not None,
+                                              ["search_path=pg_catalog, pg_temp"], allowed[name] == role, False])
+                self.rejected(conn, "SELECT auth_end_sessions(gen_random_uuid(),'SUSPENSION')", "42501")
+                if role != AUTH:
+                    self.rejected(conn, "SELECT auth_session_touch(sha256('test'))", "42501")
+        self.enterContext(patch.dict(os.environ, AUTH_PASSWORD=self.passwords[AUTH],
+                                     OPERATOR_PASSWORD=self.passwords[OPERATOR]))
+        for sql in (
+            "GRANT EXECUTE ON FUNCTION auth_session_touch(bytea) TO PUBLIC",
+            "GRANT EXECUTE ON FUNCTION auth_end_sessions(uuid,text) TO hotelscope_auth",
+            "REVOKE EXECUTE ON FUNCTION auth_session_lookup(bytea) FROM hotelscope_auth",
+            "ALTER FUNCTION auth_session_logout(bytea,uuid) SET search_path=public",
+            "ALTER FUNCTION auth_session_touch(bytea) OWNER TO integrity_admin",
+        ):
+            with self.subTest(sql=sql), self.admin.connect() as conn:
+                raw = conn.connection.driver_connection
+                raw.execute(sql)
+                with self.assertRaises(provision.psycopg.errors.RaiseException), raw.transaction():
+                    provision.authentication(raw, "verify", (
+                        self.passwords[ADMIN], self.passwords[APP], os.environ["MIGRATION_PASSWORD"],
+                    ))
+
+    def test_failed_login_event_undoes_replacement_and_timestamps(self):
+        with self.admin.connect() as conn:
+            conn.exec_driver_sql("""
+                ALTER TABLE auth_events ADD CONSTRAINT reject_login CHECK (event_type <> 'LOGIN') NOT VALID
+            """)
+            conn.exec_driver_sql("SET LOCAL ROLE hotelscope_auth")
+            self.rejected(conn, ISSUE, args=(self.user, "staff@example.invalid", ENCODING,
+                                            digest(), self.previous, uuid4()))
+            conn.exec_driver_sql("RESET ROLE")
+            self.assertTrue(records(conn) == self.before, "Partial mutation after failed audit")

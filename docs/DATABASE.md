@@ -1,5 +1,11 @@
 # HotelScope database design
 
+## Session database infrastructure
+
+Milestone 4.4A adds [revision d8b74f213ea6](../backend/alembic/versions/d8b74f213ea6_session_functions.py) above `c47f1a9e62bd`. The existing boolean cannot resolve a digest or write a session under the restricted roles. See the [function inventory and evidence contract](AUTHENTICATION.md#session-database-interface). The successor adds six auth-only definer functions and three private invoker helpers. There are now 14 functions including the original trigger function. All table, column, index, trigger, constraint, enum and ORM definitions below are unchanged.
+
+The [upgrade procedure](../README.md#upgrade-to-v14) preserves the parent release phase. The new verifier uses an independent copy of the historical guard with the expanded routine allowlist and three complete catalog hashes for the same [archive representations](#logical-archive-equivalence). Both revisions retain their own release and recovery checks. Only a detached seed-only disposable database may downgrade. The reverse drops just the nine new functions with RESTRICT and rechecks the staged parent.
+
 ## v1.4 database infrastructure
 
 Milestone 4.2A adds [revision c47f1a9e62bd](../backend/alembic/versions/c47f1a9e62bd_authentication.py) after v1.3. Check each installation separately. The [authentication contract](AUTHENTICATION.md#v14-database) owns the column dictionary and security requirements. See [setup and recovery](../README.md#upgrade-to-v14). Milestone 4.2B maps the full v1.4 schema. The [4.3 credential service](AUTHENTICATION.md#internal-credential-service) uses only the released `auth_lookup` and `auth_rehash` functions as `hotelscope_auth`. No schema or privilege change is needed. Business authorization still uses the existing restricted projection.

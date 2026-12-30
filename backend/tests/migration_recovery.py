@@ -8,14 +8,19 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.config import Config
+from alembic.migration import MigrationContext
 
 import provision
-from app.database import database_url
+from app.database import Base, database_url
 from tests.isolated import RUN_ID, check_server, check_url
 from tests.migration_safeguards import OWNER, TARGET, semantic_catalog
 from tests.migration_v14 import ADMIN, APP, AUTH, HEAD, OPERATOR, HistoricalFixture
 from tests.schema_contract import assert_privileges
+
+
+SESSIONS = "d8b74f213ea6"
 
 
 def seed(state):
@@ -39,7 +44,11 @@ def seed(state):
             return
         case.phase("prepare")
         case.migrate(HEAD)
-        case.phase("release")
+        if state in ("sessions", "staged"):
+            with patch("sqlalchemy.create_engine", return_value=case.engine):
+                command.upgrade(Config("alembic.ini"), SESSIONS)
+        if state != "staged":
+            case.phase("release")
         with case.engine.begin() as conn:
             check_server(conn, OWNER)
             conn.exec_driver_sql("""
@@ -106,6 +115,8 @@ def reparse_pristine(conn):
 
 
 class Archive(unittest.TestCase):
+    revision = HEAD
+
     def setUp(self):
         if not RUN_ID or os.getenv("MIGRATION_TEST_ID") != RUN_ID:
             self.fail("Dedicated migration test project required")
@@ -144,7 +155,7 @@ class Archive(unittest.TestCase):
 
     def compare_archive(self):
         with self.source.connect() as source, self.admin.connect() as restored:
-            revision = TARGET if self.state == "v13" else HEAD
+            revision = TARGET if self.state == "v13" else self.revision
             for conn in (source, restored):
                 self.assertEqual(conn.exec_driver_sql("SELECT * FROM alembic_version").scalar_one(), revision)
             before = records(source)
@@ -160,11 +171,17 @@ class Archive(unittest.TestCase):
 
     def verify(self):
         provision.provision("verify")
-        with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
-            command.check(Config("alembic.ini"))
+        engine = self.login(OWNER)
+        with engine.connect() as conn:
+            context = MigrationContext.configure(conn)
+            self.assertEqual(context.get_current_revision(), self.revision)
+            self.assertEqual(compare_metadata(context, Base.metadata), [])
+        if self.revision == SESSIONS:
+            with patch("sqlalchemy.create_engine", return_value=engine):
+                command.check(Config("alembic.ini"))
         for role in (APP, AUTH, OPERATOR):
             with self.login(role).connect() as conn:
-                assert_privileges(self, conn, revision=HEAD, role=role)
+                assert_privileges(self, conn, revision=self.revision, role=role)
                 self.assertFalse(conn.exec_driver_sql("""
                     SELECT has_database_privilege(current_database(),'TEMP')
                         OR has_database_privilege(current_database(),'CREATE')
@@ -186,6 +203,10 @@ class Parent(Archive):
                 command.upgrade(Config("alembic.ini"), HEAD)
             provision.provision("release")
             self.verify()
+            with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+                command.upgrade(Config("alembic.ini"), SESSIONS)
+            self.revision = SESSIONS
+            self.verify()
         with self.admin.connect() as conn:
             after = records(conn)
             for name in ("auth_sessions", "auth_tokens", "auth_events"):
@@ -198,8 +219,7 @@ class Parent(Archive):
             """).scalar_one())
 
 
-class Released(Archive):
-    state = "released"
+class AuthenticationArchive(Archive):
 
     def validity(self, original):
         """HS42C-R12. Use the actual business login in a pinned read-only snapshot."""
@@ -217,13 +237,16 @@ class Released(Archive):
                 self.assertEqual(conn.exec_driver_sql(sql, (session,user)).scalar_one(), expected)
                 self.assertFalse(conn.exec_driver_sql(sql, (session,uuid4())).scalar_one())
 
-    def test_restored_release(self):
+    def restore(self):
         """HS42C-R02/R03. Preserve terminal states, quarantine on failure, cancel every outstanding proof."""
         before = self.compare_archive()
-        self.validity(True)
+        if self.state != "staged":
+            self.validity(True)
+        phase = "staged" if self.state == "staged" else "released"
         operator = str(self.operator)
         with self.assertRaises(SystemExit):
-            provision.provision("recover", self.destination, "staged", operator)
+            wrong = "released" if phase == "staged" else "staged"
+            provision.provision("recover", self.destination, wrong, operator)
         # Fail after the session writes and audit insert, before token cancellation.
         execute = provision.psycopg.Connection.execute
 
@@ -234,12 +257,16 @@ class Released(Archive):
 
         with patch.object(provision.psycopg.Connection, "execute", interrupt):
             with self.assertRaises(provision.psycopg.errors.DivisionByZero):
-                provision.provision("recover", self.destination, self.state, operator)
+                provision.provision("recover", self.destination, phase, operator)
         self.assertTrue(self.compare_archive() == before)
-        provision.provision("recover", self.destination, self.state, operator)
+        provision.provision("recover", self.destination, phase, operator)
         with self.assertRaises(SystemExit):
-            provision.provision("recover", self.destination, self.state, operator)
+            provision.provision("recover", self.destination, phase, operator)
         with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            if phase == "staged":
+                with self.assertRaises(SystemExit):
+                    self.verify()
+                provision.provision("release")
             self.verify()
             self.drift()
         self.validity(False)
@@ -282,7 +309,36 @@ class Released(Archive):
                                              (self.passwords[ADMIN], self.passwords[APP], self.passwords[OWNER]))
 
 
+class Released(AuthenticationArchive):
+    state = "released"
+
+    def test_restored_release(self):
+        self.restore()
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+                command.upgrade(Config("alembic.ini"), SESSIONS)
+            self.revision = SESSIONS
+            self.verify()
+        self.validity(False)
+
+
+class Sessions(AuthenticationArchive):
+    state = "sessions"
+    revision = SESSIONS
+
+    def test_restored_sessions(self):
+        self.restore()
+
+
+class Staged(AuthenticationArchive):
+    state = "staged"
+    revision = SESSIONS
+
+    def test_restored_staged(self):
+        self.restore()
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["v13"], ["released"]):
-        sys.exit("Specify v13 or released")
+    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"]):
+        sys.exit("Specify v13, released, sessions or staged")
     seed(sys.argv[1])
