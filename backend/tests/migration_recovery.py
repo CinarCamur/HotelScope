@@ -1,0 +1,288 @@
+"""Real PG17 custom archives. See docs/INTEGRITY_TESTS.md for the two-stage runner."""
+
+import os
+import sys
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+
+import provision
+from app.database import database_url
+from tests.isolated import RUN_ID, check_server, check_url
+from tests.migration_safeguards import OWNER, TARGET, semantic_catalog
+from tests.migration_v14 import ADMIN, APP, AUTH, HEAD, OPERATOR, HistoricalFixture
+from tests.schema_contract import assert_privileges
+
+
+def seed(state):
+    """Create a populated archive source only on the verified empty project."""
+    case = HistoricalFixture
+    case.setUpClass()
+    try:
+        case.populate_parent()
+        with case.engine.begin() as conn:
+            check_server(conn, OWNER)
+            conn.exec_driver_sql("""
+                UPDATE users SET password_hash='fixture-'||id::text, last_login_at=created_at;
+                INSERT INTO users(id,first_name,last_name,email,password_hash,is_active,
+                                  created_at,updated_at,deleted_at,deleted_by)
+                SELECT gen_random_uuid(),'Legacy','Test',label||'@example.invalid','fixture-'||label,
+                       false,now(),now(),CASE WHEN deleted THEN now() END,CASE WHEN deleted THEN u.id END
+                FROM (SELECT id FROM users LIMIT 1) u
+                CROSS JOIN (VALUES ('inactive',false),('deleted',true)) v(label,deleted)
+            """)
+        if state == "v13":
+            return
+        case.phase("prepare")
+        case.migrate(HEAD)
+        case.phase("release")
+        with case.engine.begin() as conn:
+            check_server(conn, OWNER)
+            conn.exec_driver_sql("""
+                UPDATE users SET activated_at=created_at;
+                INSERT INTO auth_sessions
+                SELECT gen_random_uuid(),u.id,sha256(convert_to(label,'UTF8')),t,t,
+                       t+interval '30 min',t+interval '8 hours',
+                       CASE WHEN label='revoked' THEN t END,CASE WHEN label='revoked' THEN 'LOGOUT' END
+                FROM users u CROSS JOIN (VALUES ('live',now()),('revoked',now()),
+                     ('expired',now()-interval '31 minutes')) v(label,t)
+                WHERE email='STAFF@example.invalid';
+                INSERT INTO auth_sessions
+                SELECT gen_random_uuid(),id,sha256('inactive'),now(),now(),
+                       now()+interval '30 min',now()+interval '8 hours',NULL,NULL
+                FROM users WHERE email='inactive@example.invalid';
+                INSERT INTO auth_tokens
+                SELECT gen_random_uuid(),id,'PASSWORD_RESET',sha256(convert_to(label,'UTF8')),
+                       now(),now()+interval '15 min',CASE WHEN label='used' THEN now() END,
+                       CASE WHEN label='revoked' THEN now() END
+                FROM users CROSS JOIN (VALUES ('live'),('used'),('revoked')) v(label)
+                WHERE email='STAFF@example.invalid';
+                INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome,subject_user_id)
+                SELECT gen_random_uuid(),now(),gen_random_uuid(),'LOGIN','SUCCESS',id
+                FROM users WHERE email='STAFF@example.invalid'
+            """)
+    finally:
+        case.doClassCleanups()
+
+
+def records(conn):
+    return {name: dict(conn.exec_driver_sql(f'SELECT id,to_jsonb(t) FROM "{name}" t').all())
+            for name in sa.inspect(conn).get_table_names(schema="public") if name != "alembic_version"}
+
+
+def definitions(conn):
+    catalog = semantic_catalog(conn)
+    # Database grants belong to the new target. Check them separately.
+    del catalog["database"]
+    catalog["relations"] = conn.exec_driver_sql("""
+        SELECT relname,relkind,relowner::regrole::text,
+            CASE WHEN relkind='r' THEN coalesce(relacl,acldefault('r',relowner)) ELSE relacl END
+        FROM pg_class WHERE relnamespace='public'::regnamespace ORDER BY 1
+    """).all()
+    catalog["functions"] = conn.exec_driver_sql("""
+        SELECT pg_get_functiondef(oid),proowner::regrole::text,proacl::text
+        FROM pg_proc WHERE pronamespace='public'::regnamespace ORDER BY proname
+    """).all()
+    catalog["triggers"] = conn.exec_driver_sql("""
+        SELECT pg_get_triggerdef(oid),tgenabled FROM pg_trigger WHERE NOT tgisinternal ORDER BY tgname
+    """).all()
+    return catalog
+
+
+def reparse_pristine(conn):
+    """R03: independently reproduce PG's deparse/reparse round trip on the source, then roll back."""
+    for table, name, check in conn.exec_driver_sql("""
+        SELECT conrelid::regclass::text,conname,pg_get_constraintdef(oid) FROM pg_constraint
+        WHERE connamespace='public'::regnamespace AND contype='c'
+    """).all():
+        conn.exec_driver_sql(f"ALTER TABLE {table} DROP CONSTRAINT {name}, ADD CONSTRAINT {name} {check}")
+    index = conn.exec_driver_sql("SELECT pg_get_indexdef('uq_notice_event'::regclass)").scalar_one()
+    conn.exec_driver_sql("DROP INDEX uq_notice_event")
+    conn.exec_driver_sql(index)
+
+
+class Archive(unittest.TestCase):
+    def setUp(self):
+        if not RUN_ID or os.getenv("MIGRATION_TEST_ID") != RUN_ID:
+            self.fail("Dedicated migration test project required")
+        check_url(database_url, APP)
+        self.destination = "hs_restore_" + self.state
+        self.passwords = {
+            ADMIN: os.environ["INTEGRITY_ADMIN_PASSWORD"], OWNER: os.environ["MIGRATION_PASSWORD"],
+            APP: database_url.password, AUTH: os.environ["INTEGRITY_AUTH_PASSWORD"],
+            OPERATOR: os.environ["INTEGRITY_OPERATOR_PASSWORD"],
+        }
+        self.enterContext(patch.dict(
+            os.environ, POSTGRES_USER=ADMIN, POSTGRES_PASSWORD=self.passwords[ADMIN],
+            APP_PASSWORD=self.passwords[APP], AUTH_PASSWORD=self.passwords[AUTH],
+            OPERATOR_PASSWORD=self.passwords[OPERATOR],
+        ))
+        self.operator = uuid4()
+        self.source = self.login(OWNER, original=True)
+        self.admin = self.login(ADMIN)
+
+    def login(self, role, original=False):
+        database = database_url.database if original else self.destination
+        url = database_url.set(database=database, username=role, password=self.passwords[role])
+        engine = sa.create_engine(url, hide_parameters=True, poolclass=sa.pool.NullPool)
+        self.addCleanup(engine.dispose)
+        with engine.connect() as conn:
+            if original:
+                check_server(conn, role)
+            else:
+                self.assertEqual(conn.exec_driver_sql("""
+                    SELECT current_database(),current_user,pg_get_userbyid(datdba),
+                           current_setting('server_version_num')::int/10000,
+                           current_setting('hotelscope.integrity_id',true)
+                    FROM pg_database WHERE datname=current_database()
+                """).one(), (database, role, ADMIN, 17, RUN_ID))
+        return engine
+
+    def compare_archive(self):
+        with self.source.connect() as source, self.admin.connect() as restored:
+            revision = TARGET if self.state == "v13" else HEAD
+            for conn in (source, restored):
+                self.assertEqual(conn.exec_driver_sql("SELECT * FROM alembic_version").scalar_one(), revision)
+            before = records(source)
+            self.assertTrue(all(before.values()))
+            self.assertTrue(before == records(restored), "Archive rows differ")
+            self.assertTrue(restored.exec_driver_sql("""
+                SELECT NOT EXISTS (SELECT FROM aclexplode(datacl) WHERE grantee<>datdba)
+                FROM pg_database WHERE datname=current_database()
+            """).scalar_one())
+            reparse_pristine(source)
+            self.assertEqual(definitions(source), definitions(restored))
+        return before
+
+    def verify(self):
+        provision.provision("verify")
+        with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+            command.check(Config("alembic.ini"))
+        for role in (APP, AUTH, OPERATOR):
+            with self.login(role).connect() as conn:
+                assert_privileges(self, conn, revision=HEAD, role=role)
+                self.assertFalse(conn.exec_driver_sql("""
+                    SELECT has_database_privilege(current_database(),'TEMP')
+                        OR has_database_privilege(current_database(),'CREATE')
+                        OR has_database_privilege(current_database(),'CONNECT WITH GRANT OPTION')
+                """).scalar_one())
+
+
+class Parent(Archive):
+    state = "v13"
+
+    def test_restored_parent(self):
+        """HS42C-R01/R03/R11. Compare every historical field of active, inactive and deleted accounts."""
+        before = self.compare_archive()
+        self.assertEqual(sum(map(len, before.values())), 90)
+        provision.provision("recover", self.destination, self.state)
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            provision.provision("prepare")
+            with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+                command.upgrade(Config("alembic.ini"), HEAD)
+            provision.provision("release")
+            self.verify()
+        with self.admin.connect() as conn:
+            after = records(conn)
+            for name in ("auth_sessions", "auth_tokens", "auth_events"):
+                self.assertFalse(after.pop(name))
+            for user in after["users"].values():
+                self.assertIsNone(user.pop("activated_at"))
+            self.assertTrue(after == before, "Changed legacy fields")
+            self.assertFalse(conn.exec_driver_sql("""
+                SELECT EXISTS (SELECT FROM users u CROSS JOIN LATERAL auth_lookup(u.email))
+            """).scalar_one())
+
+
+class Released(Archive):
+    state = "released"
+
+    def validity(self, original):
+        """HS42C-R12. Use the actual business login in a pinned read-only snapshot."""
+        with self.login(OWNER, original).connect() as conn:
+            sessions = conn.exec_driver_sql("""
+                SELECT s.id,s.user_id,u.is_active AND s.revoked_at IS NULL AND s.idle_expires_at>now()
+                FROM auth_sessions s JOIN users u ON s.user_id=u.id
+            """).all()
+        self.assertEqual(len(sessions), 4)
+        self.assertEqual(sum(row[2] for row in sessions), int(original))
+        with self.login(APP, original).connect() as conn:
+            conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            for session, user, expected in sessions:
+                sql = "SELECT auth_session_valid(%s,%s)"
+                self.assertEqual(conn.exec_driver_sql(sql, (session,user)).scalar_one(), expected)
+                self.assertFalse(conn.exec_driver_sql(sql, (session,uuid4())).scalar_one())
+
+    def test_restored_release(self):
+        """HS42C-R02/R03. Preserve terminal states, quarantine on failure, cancel every outstanding proof."""
+        before = self.compare_archive()
+        self.validity(True)
+        operator = str(self.operator)
+        with self.assertRaises(SystemExit):
+            provision.provision("recover", self.destination, "staged", operator)
+        # Fail after the session writes and audit insert, before token cancellation.
+        execute = provision.psycopg.Connection.execute
+
+        def interrupt(conn, query, *args, **kwargs):
+            if isinstance(query, str) and "UPDATE public.auth_tokens SET revoked_at" in query:
+                return execute(conn, "SELECT 1/0")
+            return execute(conn, query, *args, **kwargs)
+
+        with patch.object(provision.psycopg.Connection, "execute", interrupt):
+            with self.assertRaises(provision.psycopg.errors.DivisionByZero):
+                provision.provision("recover", self.destination, self.state, operator)
+        self.assertTrue(self.compare_archive() == before)
+        provision.provision("recover", self.destination, self.state, operator)
+        with self.assertRaises(SystemExit):
+            provision.provision("recover", self.destination, self.state, operator)
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            self.verify()
+            self.drift()
+        self.validity(False)
+        with self.admin.connect() as conn:
+            after = records(conn)
+        expected_users = set()
+        for name in ("auth_sessions", "auth_tokens"):
+            for key, row in before[name].items():
+                if row["revoked_at"] is None and row.get("used_at") is None:
+                    self.assertIsNotNone(after[name][key]["revoked_at"])
+                    after[name][key]["revoked_at"] = None
+                    if name == "auth_sessions":
+                        self.assertEqual(after[name][key]["revocation_reason"], "RESTORE")
+                        after[name][key]["revocation_reason"] = None
+                        expected_users.add(row["user_id"])
+        evidence = after["auth_events"]
+        new = [evidence.pop(key) for key in evidence.keys() - before["auth_events"].keys()]
+        self.assertCountEqual([row["subject_user_id"] for row in new], expected_users)
+        for event in new:
+            self.assertEqual((event["event_type"], event["reason_code"], event["outcome"], event["operator_ref"]),
+                             ("SESSION_REVOKE", "RESTORE", "SUCCESS", operator))
+        self.assertTrue(after == before, "Unexpected changes to restored data")
+
+    def drift(self):
+        """HS42C-R04. Every simulated discrepancy remains inside an uncommitted transaction."""
+        for sql in (
+            "ALTER TABLE reviews DROP CONSTRAINT ck_reviews_rating_range, ADD CONSTRAINT ck_reviews_rating_range CHECK (true)",
+            "DROP INDEX uq_notice_event; CREATE UNIQUE INDEX uq_notice_event ON notifications(id) WHERE false",
+            "GRANT SELECT ON auth_tokens TO hotelscope_app",
+            "GRANT SELECT(password_hash) ON users TO hotelscope_auth",
+            "GRANT EXECUTE ON FUNCTION auth_lookup(text) TO hotelscope_auth WITH GRANT OPTION",
+            "ALTER FUNCTION auth_lookup(text) SET search_path=public",
+            "ALTER TABLE auth_events DISABLE TRIGGER guard_event",
+        ):
+            with self.subTest(drift=sql), self.admin.connect() as conn:
+                raw = conn.connection.driver_connection
+                raw.execute(sql)
+                with self.assertRaises(provision.psycopg.errors.RaiseException), raw.transaction():
+                    provision.authentication(raw, "verify",
+                                             (self.passwords[ADMIN], self.passwords[APP], self.passwords[OWNER]))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in (["v13"], ["released"]):
+        sys.exit("Specify v13 or released")
+    seed(sys.argv[1])

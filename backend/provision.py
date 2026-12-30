@@ -3,22 +3,31 @@
 import os
 import runpy
 import sys
+from contextlib import contextmanager
+from uuid import UUID
 
 import psycopg
 from psycopg import sql
 
 
-def connect(user: str, password: str) -> psycopg.Connection:
-    return psycopg.connect(
+@contextmanager
+def connect(user: str, password: str, database: str | None = None):
+    database = database or os.environ["POSTGRES_DB"]
+    with psycopg.connect(
         host=os.environ["POSTGRES_HOST"],
-        dbname=os.environ["POSTGRES_DB"],
+        dbname=database,
         user=user,
         password=password,
+        require_auth="scram-sha-256",
         connect_timeout=5,
-    )
+    ) as conn:
+        identity = conn.execute("SELECT session_user, current_user, current_database()").fetchone()
+        if identity != (user, user, database):
+            sys.exit("Unexpected database login identity.")
+        yield conn
 
 
-def ensure_login(conn: psycopg.Connection, name: str, password: str) -> None:
+def ensure_login(conn: psycopg.Connection, name: str, password: str, *, create: bool) -> None:
     role = conn.execute(
         """
         SELECT rolcanlogin AND NOT (rolsuper OR rolcreatedb OR rolcreaterole
@@ -36,6 +45,8 @@ def ensure_login(conn: psycopg.Connection, name: str, password: str) -> None:
         with connect(name, password):
             return
 
+    if not create:
+        sys.exit(f"Missing prepared login {name}.")
     verifier = conn.pgconn.encrypt_password(
         password.encode(), name.encode(), b"scram-sha-256"
     )
@@ -54,30 +65,29 @@ def authentication(conn, phase, credentials):
         "hotelscope_auth": os.getenv("AUTH_PASSWORD"),
         "hotelscope_operator": os.getenv("OPERATOR_PASSWORD"),
     }
-    if not all(passwords.values()) or len(set((*credentials, *passwords.values()))) != 5:
+    configured = (*credentials, *passwords.values())
+    if not all(configured) or len(set(configured)) != 5:
         sys.exit("Five distinct database passwords are required for authentication provisioning.")
     target = phase != "prepare"
     conn.execute(version["SETTINGS"])
     conn.execute(version["lock_sql"](target))
     conn.execute(version["check_revision"](version["revision" if target else "down_revision"]))
     for name, password in passwords.items():
-        if target and conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (name,)).fetchone() is None:
-            sys.exit("Missing prepared login.")
-        ensure_login(conn, name, password)
+        ensure_login(conn, name, password, create=not target)
     if not target:
         conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO hotelscope_auth, hotelscope_operator")
-                     .format(sql.Identifier(os.environ["POSTGRES_DB"])))
+                     .format(sql.Identifier(conn.info.dbname)))
 
     released = conn.execute("""
         SELECT EXISTS (SELECT FROM pg_namespace n, aclexplode(n.nspacl) g
             WHERE n.nspname = 'public' AND g.grantee IN
                 ('hotelscope_auth'::regrole, 'hotelscope_operator'::regrole))
     """).fetchone()[0]
-    if (not target and released) or (phase == "verify" and not released):
+    if (phase in ("prepare", "staged") and released) or (phase == "verify" and not released):
         sys.exit("Unexpected release phase. Check the database revision and schema ACL.")
     conn.execute("SET LOCAL ROLE hotelscope_migrator")
     conn.execute(version["guard"](target, released))
-    if not target or phase == "verify":
+    if not target or phase in ("verify", "staged"):
         return
     enable = phase == "release"
     if not enable:
@@ -99,26 +109,87 @@ def authentication(conn, phase, credentials):
     conn.execute(version["guard"](True, enable))
 
 
-def provision(phase="baseline") -> None:
+def recover(source, credentials, destination, state, operator=None):
+    """Open a quarantined same-cluster copy only after validation and invalidation."""
+    if not destination or destination == source.info.dbname or state not in ("v13", "staged", "released"):
+        sys.exit("Specify a distinct recovery database and its archived state.")
+    if state == "v13" and operator is not None:
+        sys.exit("Only v1.4 recovery accepts an operator reference.")
+    if state != "v13":
+        try:
+            operator = UUID(operator or "")
+        except ValueError:
+            sys.exit("Supply the verified recovery operator UUID.")
+        if not operator.int:
+            sys.exit("The recovery operator reference cannot be nil.")
+    # Existing logins are cluster-wide. Check them against the configured source
+    # while the target refuses all non-owner connections, even during recovery.
+    with connect(source.info.user, credentials[0], destination) as conn:
+        closed = conn.execute("""
+            SELECT datdba = current_user::regrole AND datacl IS NOT NULL
+                AND NOT EXISTS (SELECT FROM aclexplode(datacl) WHERE grantee <> datdba)
+                AND NOT EXISTS (SELECT FROM pg_stat_activity
+                                WHERE datid = d.oid AND pid <> pg_backend_pid())
+            FROM pg_database d WHERE datname = current_database()
+        """).fetchone()
+        if closed != (True,):
+            sys.exit("Recovery requires a private, idle database owned by the administrator.")
+        database = sql.Identifier(destination)
+        conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO hotelscope_app, hotelscope_migrator")
+                     .format(database))
+        if state == "v13":
+            authentication(conn, "prepare", credentials)
+            return
+        conn.execute(sql.SQL("GRANT CONNECT ON DATABASE {} TO hotelscope_auth, hotelscope_operator")
+                     .format(database))
+        authentication(conn, "verify" if state == "released" else "staged", credentials)
+        # The full catalog and phase have passed under exclusive locks. Keep
+        # terminal rows intact and record one restore revocation per affected user.
+        conn.execute("""
+            WITH recovery AS MATERIALIZED (
+                SELECT clock_timestamp() AS stamp, gen_random_uuid() AS request
+            ), revoked AS (
+                UPDATE public.auth_sessions SET revoked_at = greatest(last_seen_at, stamp),
+                    revocation_reason = 'RESTORE' FROM recovery
+                WHERE revoked_at IS NULL RETURNING user_id
+            )
+            INSERT INTO public.auth_events
+                (id, occurred_at, request_id, event_type, outcome, reason_code, subject_user_id, operator_ref)
+            SELECT gen_random_uuid(), stamp, request, 'SESSION_REVOKE', 'SUCCESS', 'RESTORE', user_id, %s
+            FROM (SELECT DISTINCT user_id FROM revoked) subjects CROSS JOIN recovery
+        """, (operator,))
+        conn.execute("""
+            UPDATE public.auth_tokens SET revoked_at = greatest(created_at, clock_timestamp())
+            WHERE used_at IS NULL AND revoked_at IS NULL
+        """)
+
+
+def provision(phase="baseline", *args) -> None:
     admin = os.environ["POSTGRES_USER"]
-    password = os.environ["POSTGRES_PASSWORD"]
-    app = os.environ["APP_PASSWORD"]
-    migrations = os.environ["MIGRATION_PASSWORD"]
-    if len({password, app, migrations}) != 3:
+    password = os.getenv("POSTGRES_PASSWORD")
+    app = os.getenv("APP_PASSWORD")
+    migrations = os.getenv("MIGRATION_PASSWORD")
+    credentials = (password, app, migrations)
+    if not all(credentials) or len(set(credentials)) != 3:
         sys.exit("Choose three distinct database passwords in .env.")
+    if phase not in ("baseline", "prepare", "release", "verify", "detach", "recover"):
+        sys.exit("Unknown provisioning phase.")
+    if (phase == "recover" and len(args) not in (2, 3)) or (phase != "recover" and args):
+        sys.exit("Usage: provision.py recover DESTINATION v13|staged|released [OPERATOR_UUID]")
 
     with connect(admin, password) as conn:
-        if phase != "baseline":
-            if phase not in ("prepare", "release", "verify", "detach"):
-                sys.exit("Unknown provisioning phase.")
-            authentication(conn, phase, (password, app, migrations))
+        ensure_login(conn, "hotelscope_app", app, create=phase == "baseline")
+        ensure_login(conn, "hotelscope_migrator", migrations, create=phase == "baseline")
+        if phase == "recover":
+            recover(conn, credentials, *args)
             return
-        ensure_login(conn, "hotelscope_app", app)
-        ensure_login(conn, "hotelscope_migrator", migrations)
+        if phase != "baseline":
+            authentication(conn, phase, credentials)
+            return
         has_version = conn.execute("SELECT to_regclass('public.alembic_version') IS NOT NULL").fetchone()[0]
         installed = conn.execute("SELECT version_num FROM public.alembic_version").fetchall() if has_version else []
         if installed and installed not in ([("a137d82f0c49",)], [("b83c29e41f06",)]):
-            authentication(conn, "verify", (password, app, migrations))
+            authentication(conn, "verify", credentials)
             return
         if conn.execute("SELECT to_regclass('public.auth_sessions') IS NOT NULL").fetchone()[0]:
             sys.exit("Unexpected authentication objects before v1.4. Check the installed revision.")

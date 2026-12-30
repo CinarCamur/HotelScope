@@ -1,7 +1,8 @@
-"""Opt-in v1.4 checks. Run Fresh, RoundTrip or Populated alone in a new integrity project."""
+"""Opt-in v1.4 checks. Run each concrete class in a fresh integrity project."""
 
 import io
 import os
+from itertools import combinations
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -58,11 +59,16 @@ class Environment(DisposableMigrationCase):
         return engine
 
     @classmethod
-    def phase(cls, name):
+    def phase(cls, name, *args, settings=None):
         with patch.dict(os.environ, POSTGRES_USER=ADMIN, POSTGRES_PASSWORD=cls.passwords[ADMIN],
                         APP_PASSWORD=cls.passwords[APP], AUTH_PASSWORD=cls.passwords[AUTH],
                         OPERATOR_PASSWORD=cls.passwords[OPERATOR]):
-            provision.provision(name)
+            for key, value in (settings or {}).items():
+                if value is None:
+                    del os.environ[key]
+                else:
+                    os.environ[key] = value
+            provision.provision(name, *args)
 
     @classmethod
     def migrate(cls, target):
@@ -82,6 +88,58 @@ class Environment(DisposableMigrationCase):
         with self.assertRaises(sa.exc.DBAPIError) as error, conn.begin_nested():
             conn.exec_driver_sql(sql, args)
         self.assertEqual(error.exception.orig.sqlstate, code)
+
+
+class Credentials(Environment):
+    def test_credentials_and_safe_retries(self):
+        """HS42C-R05/R06. Every failure must leave both grants and role identities intact."""
+        self.install(TARGET)
+        keys = ("POSTGRES_PASSWORD", "APP_PASSWORD", "MIGRATION_PASSWORD",
+                "AUTH_PASSWORD", "OPERATOR_PASSWORD")
+
+        def state():
+            with self.admin.connect() as conn:
+                return self.state(), conn.exec_driver_sql("""
+                    SELECT oid, rolname FROM pg_roles WHERE rolname LIKE 'hotelscope_%%' ORDER BY oid
+                """).all()
+
+        def reject(phase, settings, error):
+            with self.subTest(phase=phase, fields=tuple(settings)):
+                before = state()
+                with self.assertRaises(error) as failure:
+                    self.phase(phase, settings=settings)
+                if error is provision.psycopg.OperationalError:
+                    self.assertIn("password authentication failed", str(failure.exception))
+                self.assertEqual(state(), before)
+
+        for key in keys:
+            for missing in (None, ""):
+                reject("prepare", {key: missing}, SystemExit)
+        values = (self.passwords[ADMIN], self.passwords[APP], os.environ["MIGRATION_PASSWORD"],
+                  self.passwords[AUTH], self.passwords[OPERATOR])
+        for first, second in combinations(keys, 2):
+            reject("prepare", {second: values[keys.index(first)]}, SystemExit)
+
+        original = provision.ensure_login
+
+        def interrupt(conn, name, *args, **kwargs):
+            original(conn, name, *args, **kwargs)
+            if name == AUTH:
+                conn.execute("SELECT 1/0")
+
+        with patch.object(provision, "ensure_login", interrupt):
+            reject("prepare", {}, provision.psycopg.errors.DivisionByZero)
+        for key in keys[:3]:
+            reject("prepare", {key: uuid4().hex}, provision.psycopg.OperationalError)
+        self.phase("prepare")
+        for phase in ("prepare", "release", "verify", "detach"):
+            for key in keys:
+                reject(phase, {key: uuid4().hex}, provision.psycopg.OperationalError)
+            self.phase(phase)
+            if phase == "prepare":
+                self.migrate(HEAD)
+        self.phase("release")
+        self.phase("verify")
 
 
 class Fresh(Environment):
@@ -169,6 +227,9 @@ class Fresh(Environment):
 
 class RoundTrip(Environment):
     def test_seed_only_round_trip_and_offline_sql(self):
+        # HS42C-R09. Other suites keep pg_database_owner.
+        with self.admin.begin() as conn:
+            conn.exec_driver_sql("ALTER SCHEMA public OWNER TO integrity_admin")
         self.install(TARGET)
         self.phase("prepare")
         with self.engine.connect() as conn:
@@ -212,10 +273,9 @@ class RoundTrip(Environment):
         self.phase("release")
 
 
-class Populated(Environment):
+class HistoricalFixture(Environment):
     @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
+    def populate_parent(cls):
         cls.install(PARENT)
         with cls.engine.begin() as conn:
             check_server(conn, OWNER)
@@ -236,30 +296,39 @@ class Populated(Environment):
                 SELECT gen_random_uuid(),hotel_id,mentioned_membership_id,complaint_id,'MENTION',id,created_at
                 FROM complaint_mentions
             """)
+
+
+class Populated(HistoricalFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.populate_parent()
         cls.phase("prepare")
         with cls.engine.connect() as conn:
             cls.before = snapshot(conn)
 
         def inject(conn, cursor, statement, parameters, context, many):
-            if "CREATE TRIGGER guard_session" in statement:
+            if point in statement:
                 conn.exec_driver_sql("SELECT 1/0")
 
-        sa.event.listen(cls.engine, "after_cursor_execute", inject)
-        try:
+        # HS42C-R08 includes the version update itself, before transaction commit.
+        for point in ("CREATE TRIGGER guard_session", "UPDATE alembic_version"):
+            sa.event.listen(cls.engine, "after_cursor_execute", inject)
             try:
-                cls.migrate(HEAD)
-            except sa.exc.DBAPIError as exc:
-                if exc.orig.sqlstate != "22012":
-                    raise
-            else:
-                raise AssertionError("Expected injected migration failure")
-        finally:
-            sa.event.remove(cls.engine, "after_cursor_execute", inject)
-        with cls.engine.connect() as conn:
-            if snapshot(conn) != cls.before:
-                raise AssertionError("Failed upgrade changed the parent")
-            if conn.exec_driver_sql("SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace").scalar():
-                raise AssertionError("Routine survived rollback")
+                try:
+                    cls.migrate(HEAD)
+                except sa.exc.DBAPIError as exc:
+                    if exc.orig.sqlstate != "22012":
+                        raise
+                else:
+                    raise AssertionError("Expected injected migration failure")
+            finally:
+                sa.event.remove(cls.engine, "after_cursor_execute", inject)
+            with cls.engine.connect() as conn:
+                if snapshot(conn) != cls.before:
+                    raise AssertionError("Failed upgrade changed the parent")
+                if conn.exec_driver_sql("SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace").scalar():
+                    raise AssertionError("Routine survived rollback")
         cls.migrate(HEAD)
         cls.phase("release")
         cls.clients = {role: cls.login(role) for role in (APP, AUTH, OPERATOR)}
@@ -307,6 +376,27 @@ class Populated(Environment):
             })
             self.assertEqual(compare_metadata(MigrationContext.configure(conn), Base.metadata), [])
             assert_catalog(self, conn, Base.metadata)
+
+    def test_independent_orm_ddl(self):
+        """HS42C-R07. Compare server-rendered DDL, rolling back the entire alternate schema."""
+        with self.admin.connect() as conn:
+            def definitions():
+                catalog = semantic_catalog(conn)
+                return {k: [tuple(row) for row in catalog[k] if "alembic_version" not in row[0]]
+                        for k in ("columns", "constraints", "indexes", "enums")}
+
+            installed = definitions()
+            conn.exec_driver_sql("ALTER SCHEMA public RENAME TO installed")
+            conn.exec_driver_sql("CREATE SCHEMA public AUTHORIZATION hotelscope_migrator")
+            conn.exec_driver_sql("SET LOCAL ROLE hotelscope_migrator")
+            conn.exec_driver_sql("SET LOCAL search_path=public")
+            Base.metadata.create_all(conn, checkfirst=False)
+            generated = definitions()
+            # Grants are installed by migrations, not MetaData.create_all.
+            for catalog in (installed, generated):
+                for key in ("columns", "enums"):
+                    catalog[key] = [row[:-1] for row in catalog[key]]
+            self.assertEqual(installed, generated)
 
     def test_transition_triggers(self):
         with self.engine.connect() as conn:
@@ -403,7 +493,8 @@ class Populated(Environment):
             self.rejected(conn, insert, "23505", (uuid4(), user, bytes(32)))
             self.rejected(conn, insert, args=(uuid4(), user, bytes(31)))
             self.rejected(conn, insert, "23503", (uuid4(), uuid4(), bytes([1])*32))
-            for field in ("revoked_at=now()", "revocation_reason='LOGOUT'", "token_digest=sha256(token_digest)",
+            for field in ("id=gen_random_uuid()", "user_id=gen_random_uuid()", "created_at=created_at-interval '1s'",
+                          "revoked_at=now()", "revocation_reason='LOGOUT'", "token_digest=sha256(token_digest)",
                           "idle_expires_at=now()", "idle_expires_at=now()+interval '31 minutes'",
                           "last_seen_at=now()-interval '1 minute'"):
                 self.rejected(conn, "UPDATE auth_sessions SET " + field)
@@ -417,7 +508,10 @@ class Populated(Environment):
             self.assertTrue(conn.exec_driver_sql(validity, (session,user)).scalar())
             self.assertFalse(conn.exec_driver_sql(validity, (session,uuid4())).scalar())
             conn.exec_driver_sql("RESET ROLE")
-            conn.exec_driver_sql("UPDATE auth_sessions SET revoked_at=now(),revocation_reason='LOGOUT'")
+            conn.exec_driver_sql("UPDATE auth_sessions SET last_seen_at=now()+interval '1 second'")
+            self.rejected(conn, "UPDATE auth_sessions SET revoked_at=now(),revocation_reason='LOGOUT'")
+            conn.exec_driver_sql("UPDATE auth_sessions SET revoked_at=last_seen_at,revocation_reason='LOGOUT'")
+            self.rejected(conn, "UPDATE auth_sessions SET revocation_reason='RESTORE'")
             self.assertFalse(conn.exec_driver_sql(validity, (session,user)).scalar())
             self.rejected(conn, "UPDATE auth_sessions SET revoked_at=NULL, revocation_reason=NULL")
             token = """
@@ -429,14 +523,20 @@ class Populated(Environment):
             self.rejected(conn, token, "23505", (user,"ACTIVATION",bytes([1])*32))
             self.rejected(conn, token, args=(user,"UNKNOWN",bytes([1])*32))
             self.rejected(conn, token, args=(user,"PASSWORD_RESET",bytes(33)))
-            for value in ("used_at=expires_at", "revoked_at=now(),used_at=now()", "purpose='PASSWORD_RESET'",
+            for value in ("id=gen_random_uuid()", "user_id=gen_random_uuid()", "token_digest=sha256(token_digest)",
+                          "expires_at=expires_at+interval '1s'", "created_at=created_at-interval '1s'",
+                          "used_at=expires_at", "revoked_at=now(),used_at=now()", "purpose='PASSWORD_RESET'",
                           "used_at=now()-interval '1 second'"):
                 self.rejected(conn, "UPDATE auth_tokens SET " + value)
-            conn.exec_driver_sql("UPDATE auth_tokens SET used_at=now()")
+            conn.exec_driver_sql("UPDATE auth_tokens SET used_at=expires_at-interval '1 microsecond'")
             self.rejected(conn, "UPDATE auth_tokens SET used_at=NULL")
             conn.exec_driver_sql(token, (user,"ACTIVATION",bytes([1])*32))
+            expired = token.replace("now(),", "now()-interval '2 hours',").replace("+interval '1 hour'", "-interval '1 hour'")
+            conn.exec_driver_sql(expired, (user,"PASSWORD_RESET",bytes([3])*32))
+            self.rejected(conn, token, "23505", (user,"PASSWORD_RESET",bytes([2])*32))
+            conn.exec_driver_sql("UPDATE auth_tokens SET revoked_at=now() WHERE purpose='PASSWORD_RESET'")
             conn.exec_driver_sql(token, (user,"PASSWORD_RESET",bytes([2])*32))
-            conn.exec_driver_sql("UPDATE auth_tokens SET revoked_at=now() WHERE used_at IS NULL")
+            conn.exec_driver_sql("UPDATE auth_tokens SET revoked_at=now() WHERE used_at IS NULL AND revoked_at IS NULL")
             self.rejected(conn, "UPDATE auth_tokens SET revoked_at=NULL WHERE revoked_at IS NOT NULL")
             event = """INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome)
                        VALUES (gen_random_uuid(),now(),gen_random_uuid(),%s,%s)"""

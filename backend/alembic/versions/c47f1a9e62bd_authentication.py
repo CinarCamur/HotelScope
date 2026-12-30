@@ -245,7 +245,11 @@ CREATE TRIGGER guard_event BEFORE UPDATE OR DELETE OR TRUNCATE ON public.auth_ev
 CATALOG = """
 WITH objects AS (
     SELECT c.relname::text name, jsonb_build_array(
-        c.relkind, c.relowner::regrole::text, c.relacl::text, c.relpersistence, c.relrowsecurity,
+        c.relkind, c.relowner::regrole::text,
+        CASE WHEN c.relkind = 'r' AND c.relname IN ('users','auth_sessions','auth_tokens','auth_events')
+             THEN coalesce(c.relacl, acldefault('r', c.relowner))::text
+             ELSE c.relacl::text END,
+        c.relpersistence, c.relrowsecurity,
         c.relforcerowsecurity, c.relispartition, c.reloptions, c.relreplident,
         (SELECT jsonb_agg(jsonb_build_array(
             a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attgenerated,
@@ -275,9 +279,20 @@ WITH objects AS (
 SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(name, definition)
     ORDER BY name COLLATE "C")::text, 'UTF8')), 'hex') FROM objects
 """
-SIGNATURE = {
-    False: "f1996f68918ede76a3e86d285ad97046938f67f462f87d1bf0e45051d0917543",
-    True: "f4962383abbc09402e53d71cc9852c96c63b2abaa80802d774757f9e8163a56b",
+# Frozen from clean migrations on PG 17.12, never learned from the target.
+# Reparse pg_get_constraintdef and pg_get_indexdef on pristine objects to
+# reproduce pg_dump's array casts and AND grouping. Keep entire catalogs
+# together: original, reparsed parent, and (only at head) fully reparsed.
+SIGNATURES = {
+    False: (
+        "f1996f68918ede76a3e86d285ad97046938f67f462f87d1bf0e45051d0917543",
+        "7a5434528817701d5f72d6011773e0cee1130fb2ff788f6b9daebcc2941879e4",
+    ),
+    True: (
+        "f4962383abbc09402e53d71cc9852c96c63b2abaa80802d774757f9e8163a56b",
+        "269d5ba4170606376a20951108737b430a94c6c89a2484341483e76001566475",
+        "62d2d386473c0a0eba0a106fb6a35ff1a8d9db816956e8a8f85d7be9ec69a272",
+    ),
 }
 
 SETTINGS = """
@@ -290,6 +305,7 @@ SET LOCAL standard_conforming_strings = on;
 
 def guard(target, released=False):
     """Run as migrator, also from the separate schema-owner release transaction."""
+    accepted = ", ".join(f"'{digest}'" for digest in SIGNATURES[target])
     grants = ", ".join(
         f"('public.{signature}'::regprocedure::oid, '{role}'::regrole::oid)"
         for signature, (role, _) in FUNCTIONS.items()
@@ -342,7 +358,7 @@ def guard(target, released=False):
           OR EXISTS (SELECT FROM pg_default_acl WHERE defaclrole IN (m,a,h,o)
                      AND defaclnamespace IN (0,ns) AND defaclobjtype IN ('r','T','f','S'))
         THEN RAISE EXCEPTION 'Unexpected schema or default ACL'; END IF;
-        IF ({CATALOG}) IS DISTINCT FROM '{SIGNATURE[target]}'
+        IF (({CATALOG}) IN ({accepted})) IS NOT TRUE
            OR EXISTS (SELECT FROM pg_inherits i JOIN pg_class c ON c.oid IN (i.inhrelid,i.inhparent)
                       WHERE c.relnamespace = ns)
            OR EXISTS (SELECT FROM pg_rewrite w JOIN pg_class c ON w.ev_class = c.oid WHERE c.relnamespace = ns)

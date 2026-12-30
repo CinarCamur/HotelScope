@@ -139,7 +139,7 @@ docker compose run --rm --no-deps migrate upgrade b83c29e41f06
 
 #### Upgrade to v1.4
 
-For a fresh install or a just-upgraded v1.2 database continue here. For an existing v1.3 volume keep the same project, original credentials and database. Add independent, private `AUTH_PASSWORD` and `OPERATOR_PASSWORD` to the ignored configuration. Rebuild setup and migration images. Confirm the intended volume, stop all writers, drain sessions and keep only the database running for the upgrade. Use the [backup procedure](#upgrade-an-existing-v12-database) with a new v1.3 filename and [rehearse restoration](#restore-a-backup) before changing any populated installation.
+For a fresh install or a just-upgraded v1.2 database continue here. For an existing v1.3 volume keep the same project, original credentials and database. Add independent private `AUTH_PASSWORD` and `OPERATOR_PASSWORD` settings. Confirm the intended volume, stop all writers, drain sessions and keep only the database running. **Before prepare on any populated v1.3 installation**, complete the [v1.3 backup and recovery rehearsal](#logical-recovery-for-v13-and-v14). Keep the source offline throughout.
 
 Run these commands individually in PowerShell or macOS from the repository root. Stop on error. Check for `b83c29e41f06` before prepare. If already on `c47f1a9e62bd` go to verification, or retry release if the previous run stopped there.
 
@@ -156,6 +156,8 @@ docker compose run --rm --no-deps provision python provision.py release
 
 Prepare validates the parent and provisions only logins and CONNECT. The migration commits with no runtime function execution. Release applies function execution and schema USAGE together. The setup administrator must be able to manage roles, act as the migrator and grant schema usage. Repeated normal provisioning at v1.4 verifies the released state. It will fail closed on staged or inconsistent grants.
 
+All four explicit phases require five nonempty, distinct passwords. The setup job uses SCRAM-SHA-256 connections to check the configured administrator and each existing login against the intended database, including the application and migrator. Only prepare may create missing auth and operator logins. Existing passwords are never reset. A failed check aborts the transaction. Restore matching settings before retrying.
+
 #### Verify and resume
 
 ```sh
@@ -171,7 +173,7 @@ On failure leave writers stopped, check `current` and investigate the error. A f
 
 #### Restore a backup
 
-With the original cluster and provisioned roles available, restore into a **new database**. Choose unused names for the database and incoming archive. Never point this procedure at an existing destination. Stop immediately if database creation fails. The archive includes object ownership and grants. Cluster logins and passwords are separate. For v1.4 restores, re-establish the restricted logins and database CONNECT grants under administrator control before verifying the restored schema. Reconcile schema and execution ACLs with the recorded release phase. Revoke restored sessions and codes and reconcile later account restrictions before resuming service. The example below targets the earlier baseline.
+For **v1.3 and v1.4** use [logical recovery](#logical-recovery-for-v13-and-v14) below. The following older example is for v1.2 only. With the original cluster and provisioned roles available, restore into a **new database**. Choose unused names for the database and incoming archive. Never point this procedure at an existing destination. Stop immediately if database creation fails. The archive includes object ownership and grants. Cluster logins and passwords are separate.
 
 ```sh
 docker compose cp ./hs-v12.dump db:/tmp/hs-restore.dump
@@ -181,6 +183,63 @@ docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore migrate current
 ```
 
 Confirm the archived revision (`a137d82f0c49` here), ownership, grants and expected data in the copy. A rehearsal leaves the configured database unchanged. For actual recovery, keep writers stopped, retain the original database and switch `POSTGRES_DB` in the private configuration only after approval. Use matching application code or upgrade the verified copy before resuming. Securely retire temporary archives and rehearsal copies when no longer needed.
+
+#### Logical recovery for v1.3 and v1.4
+
+These commands work from the repository root in PowerShell and macOS shells. Run each separately and stop at the first failure. Use only a trusted archive. Keep the configured source, its administrator and restricted cluster logins available. This procedure rehearses a separate database on that cluster. It does not rebuild a lost cluster or recover missing role passwords.
+
+1. Stop backend, imports, workers and all other clients. Confirm the project, volume, destination names, original private credentials and PostgreSQL 17 build. Keep the database running. Use a private host directory outside version control for the archive. The example uses the parent directory. Choose unused filenames and a fresh database name each time, using lowercase ASCII letters, digits and underscores. Record the source revision, release phase and historical row counts, identifiers and timestamps for comparison.
+
+```sh
+docker compose stop backend
+docker compose up -d --wait db
+docker compose build provision migrate
+docker compose --profile tools config --quiet
+docker compose run --rm --no-deps migrate current
+docker compose cp backend/archive.sh db:/tmp/archive.sh
+```
+
+For a released v1.4 source also run `docker compose run --rm --no-deps provision python provision.py verify`. For a known interrupted installation record the staged phase. Investigate unknown or partial grants before proceeding.
+
+2. [archive.sh](backend/archive.sh) uses the database container's PostgreSQL tools. The backup is a custom-format dump. Compose copy preserves binary bytes in PowerShell. For a rehearsal, transfer the archive out and back. For actual recovery use the previously secured archive as the incoming file.
+
+```sh
+docker compose exec -T db sh /tmp/archive.sh backup hs_backup
+docker compose cp db:/tmp/hs_backup.dump ../hs_backup.dump
+docker compose cp ../hs_backup.dump db:/tmp/hs_incoming.dump
+```
+
+3. Choose **one** path below. Restore creates a new database from template0, revokes all PUBLIC database privileges before loading any rows, and runs pg_restore in one transaction with ownership and grants intact. A failed creation stops before restore. A failed load leaves the destination isolated. Never reuse a failed destination. Keep the original configuration pointed at the source for the recover command. The administrator must own the idle destination. The recovery job checks cluster logins against the configured database while the target is closed, then verifies the target as migrator before committing direct CONNECT grants. No PUBLIC CONNECT or TEMP is needed.
+
+**Populated v1.3** (`b83c29e41f06`). Recovery includes prepare. Repeat prepare against the copy to check the actual login paths before upgrading it.
+
+```sh
+docker compose exec -T db sh /tmp/archive.sh restore hs_incoming hs_restore_v13
+docker compose run --rm --no-deps provision python provision.py recover hs_restore_v13 v13
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 provision python provision.py prepare
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 migrate upgrade c47f1a9e62bd
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 provision python provision.py release
+```
+
+**Released v1.4** (`c47f1a9e62bd`). Replace `OPERATOR_UUID` with the verified recovery operator's non-secret UUID. Recovery invalidates every unrevoked session and outstanding code and records [restore evidence](docs/AUTHENTICATION.md#restored-credentials) atomically. For a known staged archive replace `released` with `staged`, then explicitly run release on that copy before verification. Never use release to conceal unexpected grants.
+
+```sh
+docker compose exec -T db sh /tmp/archive.sh restore hs_incoming hs_restore_released
+docker compose run --rm --no-deps provision python provision.py recover hs_restore_released released OPERATOR_UUID
+```
+
+4. Verify the copy. Substitute `hs_restore_v13` for `hs_restore_released` throughout when using the parent path.
+
+```sh
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released migrate current
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released migrate heads
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released migrate check
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released provision python provision.py verify
+```
+
+Require a single v1.4 head, clean metadata comparison and successful role verification. Compare historical data with the recorded source baseline and reconcile intentional revocations and new evidence separately. A failed recovery transaction leaves the copy closed. Inspect the failure and retry with corrected credentials or phase only after checking the target. A completed recovery refuses a second invocation. Use verify for subsequent checks.
+
+Keep all services stopped until later password changes, suspensions and membership restrictions have been reconciled. Require trusted account recovery wherever freshness cannot be established. A rehearsal never switches the configured database. Only after separate approval for an actual recovery may you switch the private database setting, repeat verification and resume service. Securely retire temporary archives and rehearsal copies once no longer required. See the [tested platform and regression scope](docs/INTEGRITY_TESTS.md#authentication-migration-tests).
 
 #### Ownership and future revisions
 

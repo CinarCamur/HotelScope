@@ -26,6 +26,16 @@ The [isolated tests](INTEGRITY_TESTS.md#authentication-migration-tests) require 
 
 The migration compares a frozen catalog digest at both boundaries with `public, pg_temp` resolution and PostgreSQL interval rendering. It covers ordered visible columns, expressions, object ownership, table and column grants, enums, indexes, triggers and routine definitions. Schema, database, membership, execution and default privileges receive separate checks. The release step reuses this verifier as the object owner. PostgreSQL rendering or ACL representation can differ between builds. On drift compare the migration's `CATALOG` query against a clean disposable installation on the same PostgreSQL 17 build. Never bypass a mismatch.
 
+### Logical archive equivalence
+
+The v1.4 revision keeps its original DDL and direct-install signatures. Its verifier also accepts exactly one additional complete v1.3 catalog and two additional complete v1.4 catalogs. These represent a reloaded parent, a reloaded parent upgraded with fresh v1.4 DDL, and a fully reloaded v1.4 schema. The extra signatures were derived from clean PostgreSQL 17.12 migrations by reapplying PostgreSQL's own rendered CHECK and index definitions in a disposable transaction. No archive supplies a trusted signature. The [archive regressions](../backend/tests/migration_recovery.py) independently compare a reparsed clean source with each restored copy.
+
+- PostgreSQL can render a cast of an array of varchar constants to text[] as casts on each array element. Labels, order, operators and types are retained. This affects `ck_complaint_history_decision`, `ck_notifications_source_shape`, the `uq_notice_event` predicate, and six v1.4 checks covering event attribution, outcome, reason, scope, session revocation and token purpose.
+- In `ck_reviews_rating_range` the two rating-scale bounds can be grouped together or flattened within the same conjunction. The comparisons and bounds are unchanged.
+- Only for `users`, `auth_sessions`, `auth_tokens` and `auth_events`, a null relation ACL is expanded to PostgreSQL's default owner ACL using `acldefault('r', relowner)`. This matches the explicit owner-only entries on direct installs. Every explicit ACL, grantor, grantee, privilege, grant option and column ACL is retained in verification. Functions, triggers, owners and all other expression text remain covered. There is no general cast removal or acceptance of arbitrary combinations.
+
+A new database has its own database ACL. [Recovery](../README.md#logical-recovery-for-v13-and-v14) revokes PUBLIC CONNECT and TEMP before loading the archive, then grants CONNECT directly to the four logins under the database owner. The restored schema must have an approved owner and the exact phase-specific grants. Verify on the same PostgreSQL build before rollout. A restored historical database is eligible for this successor only under the listed representations. Earlier revisions retain their original, stricter guards.
+
 The remainder preserves the historical v1.3 and v1.2 contracts. Their role, inventory and downgrade rules apply at those revisions.
 
 ## v1.3 contract

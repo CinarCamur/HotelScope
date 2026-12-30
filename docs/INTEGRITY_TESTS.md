@@ -13,17 +13,22 @@ Repeat the whole shell block with a new ID for each remaining suite.
 
 ### Authentication migration tests
 
-Run the same shell block below with each of `v14.Fresh`, `v14.RoundTrip` and `v14.Populated` on a separate fresh project. The [nine additional cases](../backend/tests/migration_v14.py) require a matching project marker and a verified empty database. Only these three suites and safeguards receive the disposable administrator secret in the test container.
+Use one fresh project per suite. The [v1.4 tests](../backend/tests/migration_v14.py) and [archive tests](../backend/tests/migration_recovery.py) require matching project markers and verified empty sources. Only safeguards, v14.* and recovery.* receive the disposable administrator secret in the test container.
 
 | Suite | Required result |
 | --- | --- |
 | `v14.Fresh` | Missing prerequisites rejected. With PUBLIC schema usage removed, release interruption rolls back and retry succeeds. Verify ACL, membership, owner, function, dependency and trigger drift rejection. Even one denial event prevents reversal. |
-| `v14.RoundTrip` | Compare catalogs before and after seed-only detach and downgrade, historical reversal, reinstall and release. Render and execute both offline SQL directions. |
-| `v14.Populated` | Inject a failure after trigger creation, compare parent state, retry and compare 88 synthetic rows covering 19 tables. Check inventory, all three actual restricted connections, effective grants, function behavior, terminal transitions and populated detach denial. |
+| `v14.RoundTrip` | HS42C-R09. Use an explicitly administrator-owned public schema. Compare catalogs before and after seed-only detach and downgrade, historical reversal, reinstall and release. Execute offline SQL in both directions. |
+| `v14.Populated` | HS42C-R07/R08/R10. Interrupt after trigger creation and again after the revision update, compare parent state and retry. Compare 88 rows in 19 tables, reproduce physical ORM DDL in a rollback-only schema, check real restricted connections, effective grants, functions, terminal boundaries and populated detach denial. |
+| `v14.Credentials` | HS42C-R05/R06. Reject missing, empty, duplicate and stale settings. Compare state after each failure, interrupt login creation, retry all four phases and recheck release. |
+| `recovery.Parent` | HS42C-R01/R03/R11. Restore 90 historical rows including active, inactive and deleted accounts. Compare a reparsed pristine catalog, prepare, upgrade and release. Require preserved fields and null activation. |
+| `recovery.Released` | HS42C-R02/R03/R04/R12. Restore a released archive. Exercise wrong phase and interrupted invalidation, compare all rows, cancel outstanding proofs, retain terminal evidence, check read-only validity and reject altered checks, indexes, grants, routines and triggers. |
+
+The archive suites use [the same helper](../backend/archive.sh) as [developer recovery](../README.md#logical-recovery-for-v13-and-v14). Each creates a custom-format dump, transfers it through a private temporary file and restores to a separate template0 database inside its disposable cluster. The test then runs the recovery and verification functions against that copy. The source schema reparse is rolled back. The two archives and direct CLI recovery were exercised with Windows PowerShell and PostgreSQL 17.12 on Linux x86-64. macOS and ARM64 remain untested.
 
 The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `c47f1a9e62bd` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
 
-The six projects cover **379 distinct backend and migration tests**. The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 385. A focused rerun adds no new cases.
+The nine projects cover **383 distinct Python tests** (362 discovery, eight historical migration, eleven v1.4 migration and two archive tests). The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 389. Reruns, subtests and additional SQL probes do not increase this count.
 
 Use [compose.integrity.yaml](../compose.integrity.yaml) on its own. It has a private
 network, no published ports, read-only source mounts and PostgreSQL 17 storage in tmpfs.
@@ -34,8 +39,8 @@ Each run needs a new 32-character lowercase hex ID and fresh disposable password
 Use a fresh shell. The commands generate test credentials in the process environment.
 
 ```powershell
-$suite = 'backend'  # Or safeguards, history, v14.Fresh, v14.RoundTrip or v14.Populated
-if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated') { throw "Unknown suite" }
+$suite = 'backend'  # Select one suite from the tables above.
+if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated', 'v14.Credentials', 'recovery.Parent', 'recovery.Released') { throw "Unknown suite" }
 $env:INTEGRITY_ID = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_ADMIN_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_APP_PASSWORD = [guid]::NewGuid().ToString('N')
@@ -44,6 +49,7 @@ $env:INTEGRITY_AUTH_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_OPERATOR_PASSWORD = [guid]::NewGuid().ToString('N')
 $project = "hs_integrity_$env:INTEGRITY_ID"
 $compose = @('--env-file', '.env.example', '-p', $project, '-f', 'compose.integrity.yaml')
+$archive = $null
 try {
     docker compose @compose config --quiet
     if ($LASTEXITCODE) { throw "Invalid test configuration" }
@@ -56,14 +62,31 @@ try {
         if ($LASTEXITCODE) { throw "Provisioning failed" }
         $options = @('-e', "MIGRATION_TEST_ID=$env:INTEGRITY_ID")
         if ($suite -eq 'safeguards') { $options += @('-e', 'INTEGRITY_ADMIN_PASSWORD') }
-        if ($suite -like 'v14.*') {
+        if ($suite -like 'v14.*' -or $suite -like 'recovery.*') {
             $options += @('-e','INTEGRITY_ADMIN_PASSWORD','-e','INTEGRITY_AUTH_PASSWORD','-e','INTEGRITY_OPERATOR_PASSWORD')
+        }
+        if ($suite -like 'recovery.*') {
+            $state = if ($suite -eq 'recovery.Parent') { 'v13' } else { 'released' }
+            $archive = [IO.Path]::GetTempFileName()
+            docker compose @compose run --rm --no-deps -T @options test python -m tests.migration_recovery $state
+            if ($LASTEXITCODE) { throw "Fixture failed" }
+            docker compose @compose cp backend/archive.sh integrity-db:/tmp/archive.sh
+            if ($LASTEXITCODE) { throw "Helper copy failed" }
+            docker compose @compose exec -T integrity-db sh /tmp/archive.sh backup hs_backup
+            if ($LASTEXITCODE) { throw "Backup failed" }
+            docker compose @compose cp integrity-db:/tmp/hs_backup.dump $archive
+            if ($LASTEXITCODE) { throw "Export failed" }
+            docker compose @compose cp $archive integrity-db:/tmp/hs_incoming.dump
+            if ($LASTEXITCODE) { throw "Import failed" }
+            docker compose @compose exec -T integrity-db sh /tmp/archive.sh restore hs_incoming "hs_restore_$state"
+            if ($LASTEXITCODE) { throw "Restore failed" }
         }
         docker compose @compose run --rm --no-deps -T @options test python -m unittest -v "tests.migration_$suite"
     }
     if ($LASTEXITCODE) { throw "Test suite failed" }
 } finally {
     docker compose @compose down
+    if ($archive) { Remove-Item -LiteralPath $archive }
     docker image rm "$project-runner"
     Remove-Item Env:INTEGRITY_ID, Env:INTEGRITY_ADMIN_PASSWORD, Env:INTEGRITY_APP_PASSWORD, Env:INTEGRITY_MIGRATION_PASSWORD, Env:INTEGRITY_AUTH_PASSWORD, Env:INTEGRITY_OPERATOR_PASSWORD
 }
@@ -74,8 +97,8 @@ try {
 ```sh
 (
     set -eu
-    suite=backend  # Or safeguards, history, v14.Fresh, v14.RoundTrip or v14.Populated
-    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated) ;; *) exit 2 ;; esac
+    suite=backend  # Select one suite from the tables above.
+    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated|v14.Credentials|recovery.Parent|recovery.Released) ;; *) exit 2 ;; esac
     export INTEGRITY_ID="$(openssl rand -hex 16)"
     export INTEGRITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
     export INTEGRITY_APP_PASSWORD="$(openssl rand -hex 24)"
@@ -86,7 +109,8 @@ try {
     integrity_compose() {
         docker compose --env-file .env.example -p "$project" -f compose.integrity.yaml "$@"
     }
-    trap 'integrity_compose down; docker image rm "$project-runner"' EXIT
+    archive=''
+    trap 'integrity_compose down; docker image rm "$project-runner"; if [ -n "$archive" ]; then rm -f "$archive"; fi' EXIT
     integrity_compose config --quiet
     integrity_compose build test
     if [ "$suite" = backend ]; then
@@ -98,7 +122,19 @@ try {
             set -- "$@" -e INTEGRITY_ADMIN_PASSWORD
         fi
         case "$suite" in
-            v14.*) set -- "$@" -e INTEGRITY_ADMIN_PASSWORD -e INTEGRITY_AUTH_PASSWORD -e INTEGRITY_OPERATOR_PASSWORD ;;
+            v14.*|recovery.*) set -- "$@" -e INTEGRITY_ADMIN_PASSWORD -e INTEGRITY_AUTH_PASSWORD -e INTEGRITY_OPERATOR_PASSWORD ;;
+        esac
+        case "$suite" in
+            recovery.*)
+                if [ "$suite" = recovery.Parent ]; then state=v13; else state=released; fi
+                archive="$(mktemp)"
+                integrity_compose run --rm --no-deps -T "$@" test python -m tests.migration_recovery "$state"
+                integrity_compose cp backend/archive.sh integrity-db:/tmp/archive.sh
+                integrity_compose exec -T integrity-db sh /tmp/archive.sh backup hs_backup
+                integrity_compose cp integrity-db:/tmp/hs_backup.dump "$archive"
+                integrity_compose cp "$archive" integrity-db:/tmp/hs_incoming.dump
+                integrity_compose exec -T integrity-db sh /tmp/archive.sh restore hs_incoming "hs_restore_$state"
+                ;;
         esac
         integrity_compose run --rm --no-deps -T "$@" test python -m unittest -v "tests.migration_$suite"
     fi
@@ -138,7 +174,7 @@ disposable public schema. Run provision alone first. The `--no-deps` flag on the
 prevents the standard setup from installing the schema first. Never reuse a project
 or run these modules against a development database.
 
-The `safeguards` and `v14.*` suites explicitly pass the disposable administrator password to the test runner. The administrator creates temporary privilege and trigger drift inside transactions
+The `safeguards`, `v14.*` and `recovery.*` suites explicitly pass the disposable administrator password to the test runner. The administrator creates temporary privilege and trigger drift inside transactions
 that roll back. Migration guards run as the migrator. The suite compares visible definitions,
 grants and seeds across `a137d82f0c49 → b83c29e41f06 → a137d82f0c49 → b83c29e41f06`
 without relying on the migration's signatures or physical object identifiers.
