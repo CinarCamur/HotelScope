@@ -1,21 +1,22 @@
 # HotelScope authentication and identity
 
-**Milestone 4.1 · Approved architecture and product decisions · Documentation only**
+**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity**
 
-This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The database layout, function contracts, HTTP representations and test plan specify the proposed implementation. They are not installed features. Examples of tuning values and operational procedures remain subject to verification.
+This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migration, restricted database primitives and ORM mappings are implemented. The remaining application behavior, HTTP contracts and service tests describe future work. Examples of tuning values and operational procedures remain subject to verification.
 
 | Boundary | Status |
 | --- | --- |
 | Milestone 3 | [v1.3](DATABASE.md#v13-contract) at `b83c29e41f06`, restricted SQLAlchemy services, trusted synthetic principals, [internal acceptance evidence](ACCEPTANCE_TESTS.md), FastAPI health probe and React connection status |
-| Milestone 4 | Planned authentication, account tooling, browser identity and integration with those services. No successor migration, usable demo accounts or authentication routes in 4.1 |
+| Milestone 4.2A | [Database v1.4](DATABASE.md#v14-database-infrastructure) and [staged provisioning](../README.md#upgrade-to-v14). |
+| Milestone 4.2B | [SQLAlchemy mappings](../backend/app/models/authentication.py) and [isolated persistence checks](INTEGRITY_TESTS.md#authentication-migration-tests). No working credentials, user-facing authentication or global operator workflows yet. |
 | Milestone 5 | General business REST APIs, including hotel membership administration and external enforcement of the [permission matrix](PERMISSIONS.md) |
 
 **Reading guide**
 
 - [Decisions](#decision-register) · [Accounts and memberships](#identity-and-membership-lifecycle) · [Legacy users](#legacy-users)
 - [Authentication flow](#authentication-and-authorization-flow) · [Sessions](#sessions-and-concurrency) · [HTTP contract](#http-contract)
-- [Database](#proposed-v14-database) · [Privileges](#ownership-and-privileges) · [Migration and recovery](#migration-and-recovery)
-- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#checks-before-implementation)
+- [Database](#v14-database) · [Privileges](#ownership-and-privileges) · [Migration and recovery](#migration-and-recovery)
+- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#remaining-checks-after-42b)
 
 ## High-level design
 
@@ -126,11 +127,15 @@ For operations involving multiple record classes, preserve user-before-hotel ord
 
 **Revocation boundary.** Requests authorized after a committed revocation must fail. For writes, revalidate the bound session and user in the business transaction after waits and before mutation, including retries. Use a narrow boolean validity function with a server-held session reference, never direct auth-table reads. Do not take user locks out of order or update activity from a read-only report. A report's authorization point is its pinned snapshot. Already authorized in-flight work can finish under its transaction rules. Revocation cannot recall returned data. Test both orderings explicitly.
 
-## Proposed v1.4 database
+## v1.4 database
 
-**Parent** [v1.3 inventory](DATABASE.md#target-inventory), 19 tables, 241 columns and 13 native enums. The proposed successor adds three tables and one existing-table column. With the shapes below the target is **22 application tables, 270 columns and 13 native enums**, excluding Alembic metadata. No revision ID has been assigned. No change to existing primary keys, historical evidence, membership relationships or AI data.
+**Parent** [v1.3 inventory](DATABASE.md#target-inventory), 19 tables, 241 columns and 13 native enums. The successor adds three tables and one existing-table column. The installed target is **22 application tables, 270 columns and 13 native enums**, excluding Alembic metadata. [Revision c47f1a9e62bd](../backend/alembic/versions/c47f1a9e62bd_authentication.py) installs these objects. No change to existing primary keys, historical evidence, membership relationships or AI data.
 
 Use the [database conventions](DATABASE.md#column-dictionary) for UUID v4 primary keys, named constraints, UTC-aware PostgreSQL `timestamptz` values, post-lock database instants and guarded timestamps. All fields below are required unless marked nullable. Foreign keys use RESTRICT on deletion and NO ACTION on update. Never cascade security evidence. Constrain codes with named checks and explicit null handling. No runtime physical deletion.
+
+**Enforcement in 4.2A.** PostgreSQL checks row shapes, finite instants, digest sizes and uniqueness, scoped references and outstanding-token uniqueness. Session revocation cannot precede last activity. Triggers preserve first activation, immutable session and token fields, forward activity within the previous idle window, terminal states and append-only security events. Runtime roles have no direct writes to these tables. `operator_ref` is a non-secret UUID. See the migration for exact event, outcome, reason and attribution checks.
+
+The database cannot establish randomness, hashing provenance, human authority or event truth. Secure generation and Argon2id verification, activity and wall-time decisions, the five-session limit, proof validation, single-use redemption, mass invalidation, eligibility checks and cross-row audit completeness still need service transactions and additional scoped operations. The flows above and HTTP contracts below are future requirements.
 
 ### users
 
@@ -175,6 +180,20 @@ Retain synthetic records until the dedicated disposable environment is retired. 
 
 ### Ownership and privileges
 
+**Released database interface in 4.2A**. The application keeps its v1.3 table rights. Authentication and operator logins have CONNECT and schema USAGE but no direct table, column, sequence or type grants on application objects. None of these three login roles receives grant options, role memberships, TEMP or CREATE. Only these exact routine permissions are released.
+
+| Caller | Function | Effect |
+| --- | --- | --- |
+| `hotelscope_auth` | `auth_lookup(text)` | One case-insensitive email lookup. Returns only UUID and encoded verifier for an activated, active, undeleted account. |
+| `hotelscope_auth` | `auth_rehash(uuid,text,text,uuid)` | Lock eligible account, compare existing encoding, conditionally replace it and append REHASH evidence. Returns boolean. This trusts the future verifier to establish same-password proof. |
+| `hotelscope_operator` | `auth_create_pending(uuid,text,text,text,text,uuid,uuid)` | Create an inactive account with a caller-supplied unusable Argon2id verifier and append ACCOUNT_CREATE evidence. Returns the new UUID. No activation or hotel grant. |
+| `hotelscope_app` | `auth_session_valid(uuid,uuid)` | Read-only boolean for internal session ID and subject. Checks eligibility, revocation and deadlines. Never authenticates a raw cookie. |
+| Trigger invocation only | `auth_guard_transition()` | Invoker rights, four triggers. No runtime EXECUTE. |
+
+All five functions are migrator-owned, with `pg_catalog, pg_temp` search path and qualified relations. The four callable functions need definer authority to avoid direct table grants. Credential writes accept bounded Argon2id-shaped encodings only. Structural checks do not validate cost, salt randomness or actual password knowledge. Never pass plaintext. The future trusted credential process can look up individual verifiers and request rehashes, so it remains security-sensitive. No password reset, session creation, token issuance, standalone audit writer or administrative browsing privilege is granted yet.
+
+**Target responsibilities across Milestone 4** follow. Expand the interface only with reviewed, separately tested service operations.
+
 | Principal | Proposed effective authority |
 | --- | --- |
 | Database administrator or verified schema owner | Provision independent logins, validate role attributes and manage schema access. Credentials confined to setup and recovery. |
@@ -190,7 +209,7 @@ Use explicit function signatures and a caller allowlist. Proposed operations fol
 - **Session operations** validate the digest, bind the subject, issue, touch, evict or revoke with the checks above. The business validity check returns only a boolean for the server-bound pair and must work in a read-only snapshot. No cross-user session directory.
 - **Operator and audit operations** enforce permitted transitions and structured attribution. Local membership evidence must use the same transaction as the business mutation. Never approximate atomicity with two independent engine commits. Use one authorized transaction per unit, including global suspension and session revocation.
 
-Prefer invoker rights wherever sufficient. For necessary `SECURITY DEFINER` operations use a verified non-superuser owner, fixed trusted search path (`pg_catalog` first, `pg_temp` last), qualified objects, static SQL and validated parameters. Revoke default PUBLIC execution and grant only exact signatures in the creation transaction. Check overloads, effective rights, inherited privileges, default ACLs and owner drift. No runtime CREATE, TEMP, role inheritance, grant options, Alembic access, TRUNCATE or DELETE. See [PostgreSQL function security](https://www.postgresql.org/docs/17/sql-createfunction.html) and [privilege rules](https://www.postgresql.org/docs/17/ddl-priv.html).
+Prefer invoker rights wherever sufficient. For necessary `SECURITY DEFINER` operations use a verified non-superuser owner, fixed trusted search path (`pg_catalog` first, `pg_temp` last), qualified objects, static SQL and validated parameters. Revoke default PUBLIC execution in the creation transaction. In 4.2A even the intended callers must wait until the schema owner completes the exact signature grants in the release transaction. This also protects staged databases where PUBLIC already conveys USAGE. Check overloads, effective rights, inherited privileges, default ACLs and owner drift. No runtime CREATE, TEMP, role inheritance, grant options, Alembic access, TRUNCATE or DELETE. See [PostgreSQL function security](https://www.postgresql.org/docs/17/sql-createfunction.html) and [privilege rules](https://www.postgresql.org/docs/17/ddl-priv.html).
 
 Separate engines limit accidental access. They share a FastAPI process, so full process compromise remains a risk. Restrict secrets to necessary services, hide SQL parameters and keep the independent health engine and [business role guard](../backend/app/business/sessions.py).
 
@@ -201,11 +220,13 @@ The [initial revision](../backend/alembic/versions/a137d82f0c49_initial_schema.p
 1. **Fresh database.** Use the existing [provisioner](../backend/provision.py) contract and only historical object and schema grants. Run the unmodified chain `base → a137d82f0c49 → b83c29e41f06` explicitly. Stop at v1.3 before the new privilege phase. Never pregrant schema access to future roles or install v1.4 objects in startup or parent migrations.
 2. **Populated v1.3.** Confirm database, owner, head, expected grants and [catalog compatibility](DATABASE.md#migration-and-compatibility). Pause all writers, drain connections, take a private backup and rehearse [restore into a separate database](../README.md#restore-a-backup). Preserve historical values and compare counts and IDs. Do not rerun the parent upgrade or stamp past drift.
 3. **Common preparation.** With writers excluded, a restricted setup step under administrator authority creates or validates independent auth and operator logins with distinct credentials. Grant only CONNECT at this stage. Check effective rights through PUBLIC too. Do not rotate existing secrets or change parent schema, table, function or default ACLs. Verify the actual schema owner, including `pg_database_owner` where applicable. Stop on unexpected rights.
-4. **Successor transaction.** As migrator verify the exact parent state again before changes, including historical definitions, ACLs and dependencies. Add the column, tables, constraints, indexes and restricted functions, revoke defaults and issue only object grants the owner can grant. Verify target definitions, legacy nulls, grants and preservation before committing the revision. No account seeds, inferred activations or credential conversions.
-5. **Schema-owner completion.** After the successor commits, the verified schema owner or authorized administrator grants required `public` USAGE to the new logins where needed, never CREATE. Check effective access even where PUBLIC already conveys USAGE. Record the precise sanctioned ACL delta. The migrator must not grant privileges it lacks. Keep this phase separate, repeatable and gated on the successor. Repeated provisioning must preserve the correct phase for the installed revision.
-6. **Release gate.** Independently check catalog, role denials, function ownership and execution, ORM metadata, Alembic current and check, preserved data and database login paths on disposable PostgreSQL 17. Verify legacy manager recovery before enabling users. No automatic migration on application startup.
+4. **Successor transaction.** As migrator verify the exact parent state again before changes, including historical definitions, ACLs and dependencies. Add the column, tables, constraints, indexes and restricted functions, revoke defaults and remove PUBLIC execution and keep all runtime execution disabled, even if PUBLIC conveys schema USAGE. Verify target definitions, legacy nulls, grants and preservation before committing the revision. No account seeds, inferred activations or credential conversions.
+5. **Schema-owner completion.** After the successor commits, the verified schema owner or authorized administrator grants required `public` USAGE to the new logins where needed, never CREATE. Check effective access even where PUBLIC already conveys USAGE. In the same transaction the administrator assumes the migrator role for the four exact execution grants, resets role for both direct schema USAGE grants and rechecks the released state as migrator. The migrator must not grant privileges it lacks. Keep this phase separate, repeatable and gated on the successor. Repeated provisioning must preserve the correct phase for the installed revision.
+6. **Release gate.** Independently check catalog, role denials, function ownership and execution, unfiltered Alembic parity, current revision and head, preserved data and database login paths on disposable PostgreSQL 17. Verify legacy manager recovery before enabling users. No automatic migration on application startup.
 
 **Failure and reversal.** A failed successor transaction leaves v1.3 intact. Cluster logins and schema-owner actions have separate transaction boundaries. On a failed post-commit grant check, keep authentication and writers stopped, inspect actual revision and ACLs and repair that phase. Never assume automatic rollback of external grants. Prefer forward repair or approved restore for populated systems. In a verified restore invalidate all outstanding sessions and codes before service, reconcile later suspensions and password changes, and require recovery where freshness cannot be established.
+
+**Operational sequence.** Follow the [PowerShell and macOS commands](../README.md#upgrade-to-v14). The provision job accepts `prepare` on v1.3 and `release` or `verify` on v1.4. The normal setup command verifies an existing release. Partial or excessive grants stop setup. For a disposable seed-only reversal, stop writers and run `docker compose run --rm --no-deps provision python provision.py detach` before `docker compose run --rm --no-deps migrate downgrade b83c29e41f06`. Detach validates catalog and seeds before atomically withdrawing both execution and direct schema grants. The migrator independently locks and rechecks everything before destructive DDL. Prepared logins and CONNECT remain. If reversal aborts while detached, check the revision and either retry or release v1.4 again. Never point these commands at development data for testing.
 
 Only permit a guarded reverse on a verified compatible seed-only disposable database. Preflight all data, dependencies and ACLs before changes. Coordinate schema-owner removal of exactly the new grants and migrator reversal under writer exclusion. Recheck the original v1.3 ACLs, definitions and seeds before invoking any historical downgrade. Stop on unexpected drift or partial failure and reconcile the recorded phase. Do not drop shared cluster roles or discard populated security evidence.
 
@@ -269,11 +290,11 @@ Use a dedicated, explicitly marked disposable Compose project and volume separat
 
 Reuse [synthetic hotel configuration](../backend/app/business/demo.py). Provision distinct `example.invalid` accounts for the hotel manager, Front Office receptionist and a department manager and staff member in each of Housekeeping and Maintenance. Add a second hotel for the shared-user regression. Record actual synthetic activation at direct setup. Accept fresh passwords privately through hidden prompts, hash in the container and never publish defaults, pass secrets on command lines or print them. Reruns preserve IDs, credentials, suspensions and retirements. No real guests, production secrets, email or live model dependency.
 
-## Checks before implementation
+## Remaining checks after 4.2B
 
 The approved choices settle the account and session model. The following engineering risks remain open for verification. They do not authorize any change to historical contracts.
 
-- **Privilege staging.** The existing provisioner knows two logins. Prove both schema-owner paths and recovery from a partially completed grant phase before allowing a successor rollout. Review the exact function signatures, owners and negative grant matrix in 4.2.
+- **Privilege staging.** The baseline provisioner handles two logins. The new phases add two independent logins. Rehearse recovery and verify effective ACLs on each target PostgreSQL build before rollout. ORM parity grants no direct runtime access to authentication tables.
 - **Legacy access.** The existing resolver checks activity without activation. Keep historical injected identities isolated from HTTP. Count only usable managers for planned removals, check retained memberships before activation and rehearse recovery for a hotel with no eligible manager.
 - **Revocation races.** The current UUID-only provider cannot attest session freshness after a wait. Verify a separate server-bound validity check with existing lock order, audit atomicity and snapshot semantics before exposing protected writes. Never use independent commits for one required security change.
 - **Operational trust.** Finalize operator identity verification, private code delivery, rate-limit capacity and environment guard tests before onboarding. Production deployment remains unapproved.

@@ -1,8 +1,8 @@
 # HotelScope
 
-HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.3](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). The backend also implements [lifecycle commands](docs/BUSINESS_LOGIC.md#complaint-lifecycle), [SLA evaluation](docs/SLA.md#reading-results), [internal notes and mentions](docs/BUSINESS_LOGIC.md#internal-notes) and the [in-app inbox](docs/NOTIFICATIONS.md#inbox). Milestone 3.9B includes [mock analysis, comparison and evaluation](docs/ANALYSIS.md). Milestone 3.9C adds [manager reports](docs/REPORTING.md). These are internal Python services. Authentication, HTTP business routes, workflow screens and live AI integration remain planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
+HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.4](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). The backend also implements [lifecycle commands](docs/BUSINESS_LOGIC.md#complaint-lifecycle), [SLA evaluation](docs/SLA.md#reading-results), [internal notes and mentions](docs/BUSINESS_LOGIC.md#internal-notes) and the [in-app inbox](docs/NOTIFICATIONS.md#inbox). Milestone 3.9B includes [mock analysis, comparison and evaluation](docs/ANALYSIS.md). Milestone 3.9C adds [manager reports](docs/REPORTING.md). These are internal Python services. Authentication, HTTP business routes, workflow screens and live AI integration remain planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
 
-**Milestone 4.1 is design only.** See the [approved authentication decisions](docs/AUTHENTICATION.md) and [planned endpoints](docs/AUTHENTICATION.md#http-contract). The instructions below still target v1.3. No authentication settings, accounts, commands or migration are required after pulling this documentation.
+**Milestone 4.2B maps the v1.4 authentication tables and activation timestamp.** See [upgrade to v1.4](#upgrade-to-v14) for the two new provisioning secrets, staged grants and unfiltered Alembic check. No staff sign-in or [authentication endpoints](docs/AUTHENTICATION.md#http-contract) are available yet.
 
 ## Prerequisites
 
@@ -29,7 +29,7 @@ cp -n .env.example .env
 chmod 600 .env
 ```
 
-Use a password manager to generate **three different random passwords** (for example, 32 random alphanumeric characters each). Fill the blank values in `.env` before starting any container. Use single quotes around values with Compose interpolation characters such as `$`. Keep the file private, back it up securely and avoid exporting conflicting shell variables. Use `docker compose config --quiet` for validation since the full configuration can display secrets.
+Use a password manager to generate **five different random passwords** (for example, 32 random alphanumeric characters each). Fill the blank values in `.env` before starting any container. Use single quotes around values with Compose interpolation characters such as `$`. Keep the file private, back it up securely and avoid exporting conflicting shell variables. Use `docker compose config --quiet` for validation since the full configuration can display secrets.
 
 | Setting | Purpose |
 | --- | --- |
@@ -37,6 +37,7 @@ Use a password manager to generate **three different random passwords** (for exa
 | `POSTGRES_PASSWORD` | Administrator password used by PostgreSQL and the setup job. |
 | `APP_PASSWORD` | Login for `hotelscope_app`, used by FastAPI. |
 | `MIGRATION_PASSWORD` | Login for `hotelscope_migrator`, used by Alembic. |
+| `AUTH_PASSWORD`, `OPERATOR_PASSWORD` | Separate restricted `hotelscope_auth` and `hotelscope_operator` logins. Only the setup job receives these secrets. |
 | `FRONTEND_PORT`, `BACKEND_PORT` | Optional host ports, defaulting to 5173 and 8000. Change these if a port is busy. |
 
 ## Start
@@ -92,7 +93,7 @@ For the Milestone 3.9D service walkthrough, see the [synthetic demonstration](do
 
 ### Migrations
 
-The repository chain is `base → a137d82f0c49` (Milestone 2, v1.2) `→ b83c29e41f06` (v1.3 head). Pulling code and starting services leave each developer's installed revision unchanged. Use `current` to check it. The commands below work from the repository root in PowerShell and macOS shells. Stop at any failure.
+The repository chain is `base → a137d82f0c49` (Milestone 2, v1.2) `→ b83c29e41f06` (v1.3) `→ c47f1a9e62bd` (v1.4 head). Pulling code and starting services leave each developer's installed revision unchanged. Use `current` to check it. The commands below work from the repository root in PowerShell and macOS shells. Stop at any failure.
 
 #### Fresh installation
 
@@ -103,7 +104,7 @@ docker compose build migrate
 docker compose run --rm --no-deps migrate current
 ```
 
-An empty database initially reports no revision. If it already has v1.2, follow the upgrade procedure below. For a fresh installation run the following command and finish with [verification](#verify-and-resume). The first revision installs 17 tables, four roles and seven sources including `IN_PERSON`. Neither revision creates hotel or guest data.
+An empty database initially reports no revision. If it already has v1.2, follow the upgrade procedure below. For a fresh installation run the following command and continue with [upgrade to v1.4](#upgrade-to-v14). The first revision installs 17 tables, four roles and seven sources including `IN_PERSON`. No revision creates hotel or guest data. Stop at v1.3 before preparing the extra roles. Do not run an unprepared upgrade to head.
 
 ```sh
 docker compose run --rm --no-deps migrate upgrade b83c29e41f06
@@ -136,20 +137,41 @@ docker compose run --rm --no-deps provision
 docker compose run --rm --no-deps migrate upgrade b83c29e41f06
 ```
 
+#### Upgrade to v1.4
+
+For a fresh install or a just-upgraded v1.2 database continue here. For an existing v1.3 volume keep the same project, original credentials and database. Add independent, private `AUTH_PASSWORD` and `OPERATOR_PASSWORD` to the ignored configuration. Rebuild setup and migration images. Confirm the intended volume, stop all writers, drain sessions and keep only the database running for the upgrade. Use the [backup procedure](#upgrade-an-existing-v12-database) with a new v1.3 filename and [rehearse restoration](#restore-a-backup) before changing any populated installation.
+
+Run these commands individually in PowerShell or macOS from the repository root. Stop on error. Check for `b83c29e41f06` before prepare. If already on `c47f1a9e62bd` go to verification, or retry release if the previous run stopped there.
+
+```sh
+docker compose stop backend
+docker compose up -d --wait db
+docker compose build provision migrate
+docker compose --profile tools config --quiet
+docker compose run --rm --no-deps migrate current
+docker compose run --rm --no-deps provision python provision.py prepare
+docker compose run --rm --no-deps migrate upgrade c47f1a9e62bd
+docker compose run --rm --no-deps provision python provision.py release
+```
+
+Prepare validates the parent and provisions only logins and CONNECT. The migration commits with no runtime function execution. Release applies function execution and schema USAGE together. The setup administrator must be able to manage roles, act as the migrator and grant schema usage. Repeated normal provisioning at v1.4 verifies the released state. It will fail closed on staged or inconsistent grants.
+
 #### Verify and resume
 
 ```sh
 docker compose run --rm --no-deps migrate current
+docker compose run --rm --no-deps migrate heads
 docker compose run --rm --no-deps migrate check
+docker compose run --rm --no-deps provision python provision.py verify
 ```
 
-Expect `b83c29e41f06 (head)` and no new upgrade operations. The migration verifies the [target inventory](docs/DATABASE.md#target-inventory) and grants before commit. Expect 19 application tables, 241 columns including two stored generated columns, 13 native enums, 19 primary keys, 70 foreign keys, 27 unique constraints, 110 checks (226 named constraints total) and 23 explicit indexes. Compare important record counts and representative historical IDs, fingerprints and deadlines with the backup. Restart the backend with `docker compose up -d --build backend`, check `/health` and resume other writers only after successful verification.
+Expect `c47f1a9e62bd (head)` and successful privilege verification. See the [installed inventory](docs/DATABASE.md#v14-database-infrastructure). `migrate check` must report `No new upgrade operations detected.` Stop on any difference. The [isolated checks](docs/INTEGRITY_TESTS.md#authentication-migration-tests) also compare checks, indexes, grants, routines and triggers. Compare important record counts and representative historical IDs, fingerprints and deadlines with the backup. Restart the backend with `docker compose up -d --build backend`, check `/health` and resume other writers only after successful verification.
 
-On failure leave writers stopped, check `current` and investigate the error. An aborted upgrade should leave v1.2 intact. Resolve drift before retrying. Never stamp past a failed guard. A v1.3 downgrade is restricted to compatible seed-only disposable databases. The initial downgrade deletes application tables. Use forward repair or separately approved recovery for populated databases.
+On failure leave writers stopped, check `current` and investigate the error. A failed migration leaves its preceding committed revision. At v1.3, inspect grants and retry prepare and upgrade. At staged v1.4, retry release with the original secrets. Prepared cluster logins survive migration failures. Follow the [guarded recovery rules](docs/AUTHENTICATION.md#migration-and-recovery). Resolve drift before retrying. Never stamp past a failed guard. A v1.3 downgrade is restricted to compatible seed-only disposable databases. The initial downgrade deletes application tables. Use forward repair or separately approved recovery for populated databases.
 
 #### Restore a backup
 
-With the original cluster and provisioned roles available, restore into a **new database**. Choose unused names for the database and incoming archive. Never point this procedure at an existing destination. Stop immediately if database creation fails. The archive includes object ownership and grants. Cluster logins and passwords are separate.
+With the original cluster and provisioned roles available, restore into a **new database**. Choose unused names for the database and incoming archive. Never point this procedure at an existing destination. Stop immediately if database creation fails. The archive includes object ownership and grants. Cluster logins and passwords are separate. For v1.4 restores, re-establish the restricted logins and database CONNECT grants under administrator control before verifying the restored schema. Reconcile schema and execution ACLs with the recorded release phase. Revoke restored sessions and codes and reconcile later account restrictions before resuming service. The example below targets the earlier baseline.
 
 ```sh
 docker compose cp ./hs-v12.dump db:/tmp/hs-restore.dump
@@ -164,7 +186,7 @@ Confirm the archived revision (`a137d82f0c49` here), ownership, grants and expec
 
 The administrator provisions logins. `hotelscope_migrator` owns the migrated objects and maintains Alembic metadata. FastAPI uses `hotelscope_app` with [restricted table and column privileges](docs/DATABASE.md#dependency-order-and-grants). Lookups are read-only, history and feedback are append-only, and account reads exclude credentials. The application cannot administer the schema or physically delete records.
 
-Register new models in `backend/app/models/__init__.py`. Alembic imports that package before reading `Base.metadata`. Run `docker compose run --rm --no-deps migrate revision --autogenerate -m "describe change"`. Review the generated file in `backend/alembic/versions` before upgrading, especially any proposed removals. The migration directory is writable by this service.
+For future schema changes, register new models in `backend/app/models/__init__.py`. Alembic imports that package before reading `Base.metadata`. Run `docker compose run --rm --no-deps migrate revision --autogenerate -m "describe change"`. Review the generated file in `backend/alembic/versions` before upgrading, especially any proposed removals. The migration directory is writable by this service. Keep both historical migrations and the separate [v1.4 privilege sequence](docs/AUTHENTICATION.md#migration-and-recovery) intact.
 
 ### Dependencies
 

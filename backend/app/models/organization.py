@@ -42,6 +42,9 @@ class User(UUIDPrimaryKey, Timestamps, Base):
     )
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), sort_order=92)
     deleted_by: Mapped[UUID | None] = mapped_column(PG_UUID, sort_order=92, deferred_raiseload=True)
+    activated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), sort_order=93, deferred_raiseload=True,
+    )
 
     deleted_by_user: Mapped[User | None] = relationship(remote_side="User.id", viewonly=True)
     memberships: Mapped[list[HotelMembership]] = relationship(viewonly=True)
@@ -54,6 +57,10 @@ class User(UUIDPrimaryKey, Timestamps, Base):
         nonblank("first_name"),
         nonblank("last_name"),
         nonblank("password_hash"),
+        CheckConstraint(
+            "activated_at IS NULL OR (isfinite(activated_at) AND activated_at >= created_at)",
+            name="activation",
+        ),
         CheckConstraint("email <> '' AND email !~ '[[:space:]]'", name="email_format"),
         Index("uq_users_email_ci", func.lower(email), unique=True),
     )

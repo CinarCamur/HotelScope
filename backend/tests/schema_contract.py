@@ -40,7 +40,13 @@ UPDATE_COLUMNS = {
 }
 
 
-def assert_privileges(case, conn):
+def assert_privileges(case, conn, *, revision, role="hotelscope_app"):
+    case.assertEqual(conn.exec_driver_sql("SELECT current_user").scalar_one(), role)
+    business = role == "hotelscope_app"
+    extra_tables, column_count = {
+        "b83c29e41f06": (set(), 241),
+        "c47f1a9e62bd": ({"auth_sessions", "auth_tokens", "auth_events"}, 270),
+    }[revision]
     # Effective privileges include grants inherited from PUBLIC. A table grant
     # also applies to every column, but column grants do not imply a table grant.
     tables = conn.exec_driver_sql("""
@@ -51,11 +57,11 @@ def assert_privileges(case, conn):
                                 'REFERENCES','TRIGGER','MAINTAIN']) p
         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
     """).all()
-    case.assertEqual({row[0] for row in tables}, TABLE_SELECT | {"users", "alembic_version"})
+    case.assertEqual({row[0] for row in tables}, TABLE_SELECT | {"users", "alembic_version"} | extra_tables)
     for name, privilege, allowed, grantable in tables:
         expected = (privilege == "SELECT" and name in TABLE_SELECT
                     or privilege == "INSERT" and name in TABLE_INSERT)
-        case.assertEqual((allowed, grantable), (expected, False), (name, privilege))
+        case.assertEqual((allowed, grantable), (business and expected, False), (name, privilege))
 
     columns = conn.exec_driver_sql("""
         SELECT c.relname, a.attname, p, has_column_privilege(c.oid, a.attnum, p),
@@ -65,7 +71,7 @@ def assert_privileges(case, conn):
         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
           AND a.attnum > 0 AND NOT a.attisdropped
     """).all()
-    case.assertEqual(len(columns), (241 + 1) * 4)  # Include alembic_version.version_num.
+    case.assertEqual(len(columns), (column_count + 1) * 4)  # Include alembic_version.version_num.
     for name, column, privilege, allowed, grantable in columns:
         expected = {
             "SELECT": name in TABLE_SELECT or (name == "users" and column in USER_READ),
@@ -75,7 +81,8 @@ def assert_privileges(case, conn):
             "UPDATE": column in UPDATE_COLUMNS.get(name, ()),
             "REFERENCES": False,
         }
-        case.assertEqual((allowed, grantable), (expected[privilege], False), (name, column, privilege))
+        case.assertEqual((allowed, grantable), (business and expected[privilege], False),
+                         (name, column, privilege))
 
     enums = conn.exec_driver_sql("""
         SELECT typname, pg_get_userbyid(typowner), has_type_privilege(oid, 'USAGE')
@@ -120,6 +127,14 @@ def assert_catalog(case, conn, metadata):
                 expected[key] = f"CAST(({default}) AS {datatype})"
                 installed[key] = f"CAST(({col['default']}) AS {datatype})"
 
+        pk = inspector.get_pk_constraint(name)
+        case.assertEqual((pk["name"], pk["constrained_columns"]),
+                         (table.primary_key.name, table.primary_key.columns.keys()), name)
+        case.assertEqual(
+            {u["name"]: u["column_names"] for u in inspector.get_unique_constraints(name)},
+            {u.name: u.columns.keys() for u in table.constraints if isinstance(u, sa.UniqueConstraint)},
+            name,
+        )
         foreign_keys = {fk.name: fk for fk in table.foreign_key_constraints}
         reflected = inspector.get_foreign_keys(name)
         case.assertEqual({fk["name"] for fk in reflected}, set(foreign_keys))
@@ -149,6 +164,7 @@ def assert_catalog(case, conn, metadata):
             descending = {
                 "ix_reviews_recent": ["created_at"],
                 "ix_notice_inbox": ["created_at", "id"],
+                "ix_auth_events_subject": ["occurred_at"],
             }.get(key, [])
             case.assertEqual(idx.get("column_sorting", {}), {k: ("desc",) for k in descending}, key)
             if key == "uq_users_email_ci":

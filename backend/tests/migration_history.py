@@ -11,8 +11,11 @@ from alembic import command
 from alembic.config import Config
 from alembic.migration import MigrationContext
 
-from tests.isolated import check_server
+from app.database import database_url
+from tests.check_v13 import check_parent
+from tests.isolated import check_server, verified_engine
 from tests.migration_safeguards import OWNER, PARENT, TARGET, DisposableMigrationCase, snapshot
+from tests.schema_contract import assert_privileges
 
 
 def populate(conn, tables):
@@ -171,8 +174,13 @@ class PopulatedMigration(DisposableMigrationCase):
 
         self.install(TARGET)
         migrated = self.state(TARGET)
+        app = verified_engine(database_url, "hotelscope_app")
+        self.addCleanup(app.dispose)
+        with app.connect() as conn:
+            assert_privileges(self, conn, revision=TARGET)
         with self.engine.connect() as conn:
             check_server(conn, OWNER)
+            check_parent(self, conn)
             self.assertEqual(original_fields(conn), original)
             for table, condition in {
                 "hotels": "working_language IS NULL",
@@ -195,7 +203,6 @@ class PopulatedMigration(DisposableMigrationCase):
             self.assertEqual(migrated[table], [])
 
         with patch("sqlalchemy.create_engine", return_value=self.engine):
-            command.check(config)
             with self.assertRaises(sa.exc.DBAPIError) as error:
                 command.downgrade(config, PARENT)
         self.assertEqual(error.exception.orig.sqlstate, "P0001")

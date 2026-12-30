@@ -30,26 +30,56 @@ services:
       interval: 2s
       retries: 20
 
-  provision:
+  provision: &provision
     <<: *client
     environment:
       <<: *admin
       APP_PASSWORD: ${INTEGRITY_APP_PASSWORD:?Use a disposable password}
       MIGRATION_PASSWORD: ${INTEGRITY_MIGRATION_PASSWORD:?Use a disposable password}
+      AUTH_PASSWORD: ${INTEGRITY_AUTH_PASSWORD:-}
+      OPERATOR_PASSWORD: ${INTEGRITY_OPERATOR_PASSWORD:-}
     command: ["python", "provision.py"]
     depends_on:
       integrity-db:
         condition: service_healthy
 
-  migrate:
+  migrate: &migrate
     <<: *client
     environment:
       <<: *db
       POSTGRES_USER: hotelscope_migrator
       POSTGRES_PASSWORD: ${INTEGRITY_MIGRATION_PASSWORD}
-    command: ["sh", "-ec", "alembic upgrade head && alembic check"]
+    command: ["alembic", "upgrade", "b83c29e41f06"]
     depends_on:
       provision:
+        condition: service_completed_successfully
+
+  prepare:
+    <<: *provision
+    command: ["python", "provision.py", "prepare"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  upgrade:
+    <<: *migrate
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+
+  release:
+    <<: *provision
+    command: ["python", "provision.py", "release"]
+    depends_on:
+      upgrade:
+        condition: service_completed_successfully
+
+  check:
+    <<: *migrate
+    command: ["sh", "-ec", "alembic current && alembic heads && alembic check"]
+    depends_on:
+      release:
         condition: service_completed_successfully
 
   test:
@@ -63,7 +93,7 @@ services:
       INTEGRITY_ID: ${INTEGRITY_ID}
     command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
     depends_on:
-      migrate:
+      check:
         condition: service_completed_successfully
 
 networks:

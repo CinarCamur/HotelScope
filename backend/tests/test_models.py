@@ -40,7 +40,8 @@ configure_mappers()
 
     def test_schema_inventory(self):
         expected = {
-            "hotels": 12, "users": 11, "roles": 5, "hotel_memberships": 10,
+            "hotels": 12, "users": 12, "roles": 5, "hotel_memberships": 10,
+            "auth_sessions": 9, "auth_tokens": 8, "auth_events": 11,
             "departments": 10, "review_sources": 6, "reviews": 17,
             "complaint_categories": 9, "complaints": 30, "complaint_history": 24,
             "complaint_assignment_history": 6, "complaint_comments": 10,
@@ -49,8 +50,9 @@ configure_mappers()
         }
         self.assertEqual({name: len(t.c) for name, t in TABLES.items()}, expected)
         self.assertEqual({m.local_table for m in Base.registry.mappers}, set(TABLES.values()))
-        self.assertEqual(sum(len(t.c) for t in TABLES.values()), 241)
-        self.assertEqual(sum(c.nullable for t in TABLES.values() for c in t.c), 100)
+        self.assertEqual(sum(len(t.c) for t in TABLES.values()), 270)
+        self.assertEqual(sum(c.nullable for t in TABLES.values() for c in t.c), 111)
+        self.assertEqual(sum(c.computed is not None for t in TABLES.values() for c in t.c), 2)
         self.assertEqual({getattr(models, name) for name in models.__all__},
                          {m.class_ for m in Base.registry.mappers})
         for table in TABLES.values():
@@ -89,10 +91,10 @@ configure_mappers()
                 if isinstance(c.type, TIMESTAMP):
                     self.assertTrue(c.type.timezone)
         self.assertEqual(constraints, {
-            "PrimaryKeyConstraint": 19, "ForeignKeyConstraint": 70,
-            "UniqueConstraint": 27, "CheckConstraint": 110,
+            "PrimaryKeyConstraint": 22, "ForeignKeyConstraint": 76,
+            "UniqueConstraint": 29, "CheckConstraint": 123,
         })
-        self.assertEqual(indexes, {True: 11, False: 12})
+        self.assertEqual(indexes, {True: 12, False: 17})
         self.assertEqual(len(types), 13)
         for name, enum in types.items():
             self.assertIs(enum.metadata, Base.metadata)

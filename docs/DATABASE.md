@@ -1,10 +1,36 @@
 # HotelScope database design
 
-The [proposed v1.4 authentication inventory](AUTHENTICATION.md#proposed-v14-database) and [upgrade safeguards](AUTHENTICATION.md#migration-and-recovery) are design records only. The installed schema must be checked separately. The repository head remains v1.3.
+## v1.4 database infrastructure
+
+Milestone 4.2A adds [revision c47f1a9e62bd](../backend/alembic/versions/c47f1a9e62bd_authentication.py) after v1.3. Check each installation separately. The [authentication contract](AUTHENTICATION.md#v14-database) owns the column dictionary and security requirements. See [setup and recovery](../README.md#upgrade-to-v14). Milestone 4.2B maps the full v1.4 schema. Business authorization still uses the existing restricted projection.
+
+| Application inventory | v1.3 | v1.4 |
+| --- | ---: | ---: |
+| Tables | 19 | 22 |
+| Columns (two generated) | 241 | 270 |
+| Native enums | 13 | 13 |
+| Primary keys | 19 | 22 |
+| Foreign keys | 70 | 76 |
+| Unique constraints | 27 | 29 |
+| Named checks | 110 | 123 |
+| Total named constraints | 226 | 250 |
+| Explicit indexes (unique / other) | 11 / 12 | 12 / 17 |
+| Application trigger / other functions | 0 / 0 | 1 / 4 |
+| Application triggers | 0 | 4 |
+
+Exclude Alembic metadata, constraint-backed indexes and internal FK triggers. The successor appends nullable `users.activated_at` with no default, adds nine session, eight token and eleven event columns, and changes no historical row. It creates no sequences, enum labels or seeded accounts.
+
+The [authentication mappings](../backend/app/models/authentication.py) use client-generated UUIDs, explicit timezone-aware instants and 32-byte binary digests. No authentication column has a server default. [User](../backend/app/models/organization.py) defers activation alongside the existing restricted fields. Digest and activation access raises unless explicitly loaded. Session and token users, event subject and actor, hotel and the scoped membership are view-only relationships with implicit loads disabled. No business entity has a reverse authentication collection.
+
+The [isolated tests](INTEGRITY_TESTS.md#authentication-migration-tests) require a clean Alembic check at head and verify catalog definitions separately. PostgreSQL enforces terminal transitions, first activation and append-only evidence even for writes that bypass ORM guards.
+
+The migration compares a frozen catalog digest at both boundaries with `public, pg_temp` resolution and PostgreSQL interval rendering. It covers ordered visible columns, expressions, object ownership, table and column grants, enums, indexes, triggers and routine definitions. Schema, database, membership, execution and default privileges receive separate checks. The release step reuses this verifier as the object owner. PostgreSQL rendering or ACL representation can differ between builds. On drift compare the migration's `CATALOG` query against a clean disposable installation on the same PostgreSQL 17 build. Never bypass a mismatch.
+
+The remainder preserves the historical v1.3 and v1.2 contracts. Their role, inventory and downgrade rules apply at those revisions.
 
 ## v1.3 contract
 
-The [v1.3 migration](../backend/alembic/versions/b83c29e41f06_database_v13.py) and ORM models implement the persistence delta for the [approved product outcomes](../PROJECT.md#milestone-31-approved-outcomes). The repository head is `b83c29e41f06`, following `a137d82f0c49`. Use the [migration instructions](../README.md#migrations) to check an individual installation. Internal services include scoped reads, [manual intake](BUSINESS_LOGIC.md#intake-and-replay), triage, ownership and [complaint lifecycle](BUSINESS_LOGIC.md#complaint-lifecycle).
+The [v1.3 migration](../backend/alembic/versions/b83c29e41f06_database_v13.py) and ORM models implement the persistence delta for the [approved product outcomes](../PROJECT.md#milestone-31-approved-outcomes). The v1.3 revision is `b83c29e41f06`, following `a137d82f0c49`. Use the [migration instructions](../README.md#migrations) to check an individual installation. Internal services include scoped reads, [manual intake](BUSINESS_LOGIC.md#intake-and-replay), triage, ownership and [complaint lifecycle](BUSINESS_LOGIC.md#complaint-lifecycle).
 
 Read this as an exact delta against the preserved [Milestone 2 baseline](#milestone-2-baseline). Inherit every unmentioned [column](#column-dictionary), type, key, check, index, default, seed, grant and backend guarantee. For v1.3 use the [workflow and transition graph](BUSINESS_LOGIC.md#complaint-lifecycle), [permissions](PERMISSIONS.md), [clocks](SLA.md), [notifications](NOTIFICATIONS.md) and [catalog](CATEGORIES.md) in place of conflicting baseline rules. “DB” denotes PostgreSQL enforcement. “Service” denotes application enforcement, including all actor authority and cross-row workflow semantics.
 

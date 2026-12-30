@@ -27,6 +27,8 @@ services:
       POSTGRES_HOST: db
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
       MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?Set MIGRATION_PASSWORD in .env}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-}
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
     depends_on:
       db:
         condition: service_healthy

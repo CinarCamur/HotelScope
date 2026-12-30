@@ -1,31 +1,47 @@
 # Isolated database integrity tests
 
-These instructions cover the existing v1.3 suites. The [planned authentication regressions](AUTHENTICATION.md#permanent-regressions) will extend them after 4.1. No v1.4 test project or command is available yet.
+Use `backend` for complete discovery at v1.4 head, `safeguards` and `history` for the historical revisions and the [authentication migration tests](#authentication-migration-tests) for the v1.4 transition. Do not combine these projects with development Compose.
 
 Run from the repository root with Docker Compose. Choose **one** suite per fresh project.
-Repeat the whole shell block with a new ID for each of the other two suites.
+Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 355 discoverable tests, including 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to released v1.4, Alembic check and all 362 discoverable tests, including seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
+### Authentication migration tests
+
+Run the same shell block below with each of `v14.Fresh`, `v14.RoundTrip` and `v14.Populated` on a separate fresh project. The [nine additional cases](../backend/tests/migration_v14.py) require a matching project marker and a verified empty database. Only these three suites and safeguards receive the disposable administrator secret in the test container.
+
+| Suite | Required result |
+| --- | --- |
+| `v14.Fresh` | Missing prerequisites rejected. With PUBLIC schema usage removed, release interruption rolls back and retry succeeds. Verify ACL, membership, owner, function, dependency and trigger drift rejection. Even one denial event prevents reversal. |
+| `v14.RoundTrip` | Compare catalogs before and after seed-only detach and downgrade, historical reversal, reinstall and release. Render and execute both offline SQL directions. |
+| `v14.Populated` | Inject a failure after trigger creation, compare parent state, retry and compare 88 synthetic rows covering 19 tables. Check inventory, all three actual restricted connections, effective grants, function behavior, terminal transitions and populated detach denial. |
+
+The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `c47f1a9e62bd` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
+
+The six projects cover **379 distinct backend and migration tests**. The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 385. A focused rerun adds no new cases.
+
 Use [compose.integrity.yaml](../compose.integrity.yaml) on its own. It has a private
 network, no published ports, read-only source mounts and PostgreSQL 17 storage in tmpfs.
-Each run needs a new 32-character lowercase hex ID and three disposable passwords.
+Each run needs a new 32-character lowercase hex ID and fresh disposable passwords. The examples generate all five secrets. The backend setup requires both new role passwords.
 
 ### Windows PowerShell
 
 Use a fresh shell. The commands generate test credentials in the process environment.
 
 ```powershell
-$suite = 'backend'  # Or 'safeguards' or 'history'
-if ($suite -notin 'backend', 'safeguards', 'history') { throw "Unknown suite" }
+$suite = 'backend'  # Or safeguards, history, v14.Fresh, v14.RoundTrip or v14.Populated
+if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated') { throw "Unknown suite" }
 $env:INTEGRITY_ID = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_ADMIN_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_APP_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_MIGRATION_PASSWORD = [guid]::NewGuid().ToString('N')
+$env:INTEGRITY_AUTH_PASSWORD = [guid]::NewGuid().ToString('N')
+$env:INTEGRITY_OPERATOR_PASSWORD = [guid]::NewGuid().ToString('N')
 $project = "hs_integrity_$env:INTEGRITY_ID"
 $compose = @('--env-file', '.env.example', '-p', $project, '-f', 'compose.integrity.yaml')
 try {
@@ -40,13 +56,16 @@ try {
         if ($LASTEXITCODE) { throw "Provisioning failed" }
         $options = @('-e', "MIGRATION_TEST_ID=$env:INTEGRITY_ID")
         if ($suite -eq 'safeguards') { $options += @('-e', 'INTEGRITY_ADMIN_PASSWORD') }
+        if ($suite -like 'v14.*') {
+            $options += @('-e','INTEGRITY_ADMIN_PASSWORD','-e','INTEGRITY_AUTH_PASSWORD','-e','INTEGRITY_OPERATOR_PASSWORD')
+        }
         docker compose @compose run --rm --no-deps -T @options test python -m unittest -v "tests.migration_$suite"
     }
     if ($LASTEXITCODE) { throw "Test suite failed" }
 } finally {
     docker compose @compose down
     docker image rm "$project-runner"
-    Remove-Item Env:INTEGRITY_ID, Env:INTEGRITY_ADMIN_PASSWORD, Env:INTEGRITY_APP_PASSWORD, Env:INTEGRITY_MIGRATION_PASSWORD
+    Remove-Item Env:INTEGRITY_ID, Env:INTEGRITY_ADMIN_PASSWORD, Env:INTEGRITY_APP_PASSWORD, Env:INTEGRITY_MIGRATION_PASSWORD, Env:INTEGRITY_AUTH_PASSWORD, Env:INTEGRITY_OPERATOR_PASSWORD
 }
 ```
 
@@ -55,12 +74,14 @@ try {
 ```sh
 (
     set -eu
-    suite=backend  # Or safeguards or history
-    case "$suite" in backend|safeguards|history) ;; *) exit 2 ;; esac
+    suite=backend  # Or safeguards, history, v14.Fresh, v14.RoundTrip or v14.Populated
+    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated) ;; *) exit 2 ;; esac
     export INTEGRITY_ID="$(openssl rand -hex 16)"
     export INTEGRITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
     export INTEGRITY_APP_PASSWORD="$(openssl rand -hex 24)"
     export INTEGRITY_MIGRATION_PASSWORD="$(openssl rand -hex 24)"
+    export INTEGRITY_AUTH_PASSWORD="$(openssl rand -hex 24)"
+    export INTEGRITY_OPERATOR_PASSWORD="$(openssl rand -hex 24)"
     project="hs_integrity_$INTEGRITY_ID"
     integrity_compose() {
         docker compose --env-file .env.example -p "$project" -f compose.integrity.yaml "$@"
@@ -76,6 +97,9 @@ try {
         if [ "$suite" = safeguards ]; then
             set -- "$@" -e INTEGRITY_ADMIN_PASSWORD
         fi
+        case "$suite" in
+            v14.*) set -- "$@" -e INTEGRITY_ADMIN_PASSWORD -e INTEGRITY_AUTH_PASSWORD -e INTEGRITY_OPERATOR_PASSWORD ;;
+        esac
         integrity_compose run --rm --no-deps -T "$@" test python -m unittest -v "tests.migration_$suite"
     fi
 )
@@ -84,11 +108,11 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 261 isolated tests. The five health tests use the configured
-database. The other 78 tests are offline, including in-memory upgrade and downgrade SQL
-generation. Neither opt-in migration module matches the discovery pattern.
+without `INTEGRITY_ID` skips 277 isolated tests. The five health tests use the configured
+database. The other 80 tests are offline, including in-memory upgrade and downgrade SQL
+generation. No opt-in migration module matches the discovery pattern.
 
-The full backend run provisions the logins, runs Alembic upgrade and check as the migrator,
+The full backend run separates administrator provisioning from migrator-owned DDL,
 then runs discovery. The backend and history test containers receive no administrator
 password. Before fixture writes, the test engines check the dedicated host, generated database
 name, PostgreSQL version, server marker, owner and login. The migrator creates and removes
@@ -101,18 +125,20 @@ The [schema assertions](../backend/tests/schema_contract.py) compare PostgreSQL 
 with model metadata and effective permissions with an independent allowlist. PostgreSQL
 renders both sides of expression comparisons through EXPLAIN without ANALYZE.
 User reads through SELECT, primary key lookup and membership navigation each use a fresh
-identity map. The [mapper test](../backend/tests/test_models.py) runs configuration in a
+identity map. Activation and verifier reads must raise and explicit restricted SQL must fail.
+Async authentication fixtures use the verified disposable migrator in rollback-only transactions.
+They reload records after clearing the identity map, opt in to digest and relationship loads,
+and exercise database guards independently of ORM update guards. The [mapper test](../backend/tests/test_models.py) runs configuration in a
 fresh Python process so earlier tests cannot hide mapper warnings.
 
 ### Opt-in migration checks
 
-Both migration suites require matching `INTEGRITY_ID` and `MIGRATION_TEST_ID` and an empty
+All opt-in migration suites require matching `INTEGRITY_ID` and `MIGRATION_TEST_ID` and an empty
 disposable public schema. Run provision alone first. The `--no-deps` flag on the test run
-prevents the normal migration service from installing head first. Never reuse a project
+prevents the standard setup from installing the schema first. Never reuse a project
 or run these modules against a development database.
 
-Only `safeguards` explicitly passes the disposable administrator password to the test
-runner. The administrator creates temporary privilege and trigger drift inside transactions
+The `safeguards` and `v14.*` suites explicitly pass the disposable administrator password to the test runner. The administrator creates temporary privilege and trigger drift inside transactions
 that roll back. Migration guards run as the migrator. The suite compares visible definitions,
 grants and seeds across `a137d82f0c49 → b83c29e41f06 → a137d82f0c49 → b83c29e41f06`
 without relying on the migration's signatures or physical object identifiers.
@@ -120,8 +146,12 @@ without relying on the migration's signatures or physical object identifiers.
 The history run commits 86 synthetic rows including the lookup seeds across all 17 parent
 tables. It injects a PostgreSQL error after enum conversion and compares the original
 catalog, privileges, revision and rows after rollback. It retries, compares every original
-column by primary key, checks backfills and Alembic drift, then verifies a populated
-downgrade leaves v1.3 intact. See [migration limitations](DATABASE.md#migration-and-compatibility).
+column by primary key, checks backfills, installed definitions and application privileges, then verifies a populated
+downgrade leaves v1.3 intact. The [frozen v1.3 expectations](../backend/tests/check_v13.py)
+cover the exact offline DDL definitions compiled from the ORM at `9a25d76` and the
+ordered PostgreSQL 17 catalog at `b83c29e41f06`. For mismatches compare the reported
+group against that baseline in a fresh project. Do not regenerate signatures from head.
+See [migration limitations](DATABASE.md#migration-and-compatibility).
 
 ### Discussion and inbox checks
 

@@ -63,7 +63,7 @@ Reference: [OpenAI Decisions API guide](https://developers.openai.com/api/docs/g
 
 The [approved authentication architecture](docs/AUTHENTICATION.md) is planned. React will send an opaque session cookie through the same-origin API proxy. FastAPI will verify credentials and persistent sessions through a separate restricted PostgreSQL login and supply a request-scoped [IdentityProvider](backend/app/business/actors.py). Business operations will retain their restricted engine, transactional actor resolution and existing projections. Health probes, worker authority and the two-layer analysis policy remain independent.
 
-The proposed [v1.4 design](docs/AUTHENTICATION.md#proposed-v14-database) extends v1.3. Its [installation sequence](docs/AUTHENTICATION.md#migration-and-recovery) preserves both historical revisions and separates schema-owner provisioning from migrator-owned objects. No authentication service, browser session or v1.4 revision ships in 4.1.
+Milestone 4.2A implements [v1.4 persistence](docs/DATABASE.md#v14-database-infrastructure) and restricted database functions. Its [installation sequence](docs/AUTHENTICATION.md#migration-and-recovery) preserves both historical revisions and separates schema-owner provisioning from migrator-owned objects. Milestone 4.2B maps v1.4 in SQLAlchemy. Authentication relationships require explicit loading and point only from authentication records to business entities. The restricted business engine retains its existing user projection. Authentication services and browser login remain planned.
 
 ## Milestone 3 service design
 

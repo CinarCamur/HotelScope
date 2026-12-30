@@ -1,6 +1,6 @@
 # Milestone 3.9D acceptance evidence
 
-The [Milestone 4 acceptance plan](AUTHENTICATION.md#delivery-and-acceptance) is prospective. This historical evidence covers injected identities. It does not certify browser authentication, v1.4 or external business routes.
+Milestones 4.2A and 4.2B add [separate v1.4 database and ORM checks](INTEGRITY_TESTS.md#authentication-migration-tests). The remaining [Milestone 4 acceptance plan](AUTHENTICATION.md#delivery-and-acceptance) is prospective. This historical evidence covers injected identities. It does not certify browser authentication, v1.4 or external business routes.
 
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the
@@ -116,7 +116,7 @@ The [v1.3 scenarios](BUSINESS_LOGIC.md#acceptance-scenarios) also cover the
 
 ## Inventory and future work
 
-The [backend tests](../backend/tests) contain 355 discovery cases. Counts below are
+The [backend tests](../backend/tests) at the 3.9D milestone contained 355 discovery cases. Counts below are
 distinct tests. Repeating a scenario on a fresh project adds no new case.
 
 | Area | Modules and counts | Total |
@@ -133,7 +133,7 @@ distinct tests. Repeating a scenario on a fresh project adds no new case.
 | Complaint work | work 25, work_rules 5 | 30 |
 | Separate migration projects | migration_safeguards 7, migration_history 1 | 8 |
 
-The backend and migration inventory totals 363. The six existing
+The 3.9D backend and migration inventory totaled 363. The six existing
 [frontend health checks](../frontend/tests/health.test.mjs) exercise connection
 status only. They are separate from the PostgreSQL test projects.
 
