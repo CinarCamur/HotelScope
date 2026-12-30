@@ -6,19 +6,34 @@ from app.models.enums import ComplaintStatus
 
 from ..policies import ACTIONABLE
 from ..sla import utc
+from .calendar import local_day
 from .contracts import Intake, Workload
 
 
-def matches(state, timing):
+def matches(state, timing, status):
     if not state:
         return True
     if not timing:
         return state == "unavailable"
     clocks = timing.response, timing.resolution
+    critical = timing.critical
+    if critical:
+        clocks += (critical.response,)
     if state == "overdue":
-        return any(clock.outcome == "OVERDUE" for clock in clocks)
+        if status == ComplaintStatus.CANCELLED:
+            return False
+        return any(clock.outcome == "OVERDUE" for clock in clocks) or (
+            critical is not None and (
+                critical.action_outcome == "MISSED" or critical.final_outcome == "OVERDUE"
+                or (critical.deadline_missing and critical.establishment_late)
+            )
+        )
     if state == "breached":
-        return any(clock.ever_breached for clock in clocks)
+        return any(clock.ever_breached for clock in clocks) or (
+            critical is not None and (
+                critical.action_missed or critical.final_ever_breached or critical.establishment_late
+            )
+        )
     if state == "unmeasured":
         return any(clock.outcome == "UNMEASURED" for clock in clocks)
     return state == "measured" and any(clock.base_due_at for clock in clocks)
@@ -35,9 +50,9 @@ class Volume:
         self.source = Counter()
         self.groups = defaultdict(lambda: Counter(UNCLASSIFIED=0, UNKNOWN=0))
 
-    def add(self, row, zone):
+    def add(self, row, zone, window):
         self.status[row.status] += 1
-        self.daily[row.created_at.astimezone(zone).date()] += 1
+        self.daily[local_day(row.created_at, zone, window)] += 1
         if hasattr(row, "source"):
             self.source[row.source] += 1
         for name in ("department_id", "category_id", "severity", "complaint_type"):

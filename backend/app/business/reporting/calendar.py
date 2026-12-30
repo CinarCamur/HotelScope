@@ -3,11 +3,18 @@
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..errors import InvalidInput
+from ..errors import BusinessError, InvalidInput
 from .contracts import Changes, ReportRequest, Window
 
 DAY = timedelta(days=1)
 TICK = timedelta(microseconds=1)
+
+
+def local_day(instant, zone, window):
+    day = instant.astimezone(zone).date()
+    if not window.first_day <= day <= window.last_day:
+        raise BusinessError("Inconsistent reporting calendar")
+    return day
 
 
 def _boundary(day, zone):

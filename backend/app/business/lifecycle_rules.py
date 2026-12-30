@@ -206,6 +206,14 @@ def inspect_history(ticket, rows, changes) -> Evidence:
                 elif same_user or not supervisor or (event.decision == "APPROVE" and not event.matches_proposal):
                     raise ValueError
                 submission = None
+            elif event.evidence_version == 2 and target in (Status.CANCELLED, Status.REOPENED):
+                _check_actor(event)
+                if not supervisor:
+                    raise ValueError
+            elif event.evidence_version == 2 and status == Status.CANCELLED:
+                _check_actor(event)
+                if event.role != RoleCode.HOTEL_MANAGER:
+                    raise ValueError
             elif target == Status.IN_PROGRESS and event.evidence_version == 2:
                 if not worker:
                     raise ValueError

@@ -1,7 +1,7 @@
 # Milestone 3.9D acceptance evidence
 
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
-(`b83c29e41f06`), starting from `baaea0e`. See the [demo](DEMO.md) for the
+(`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the
 timeline and [isolated run instructions](INTEGRITY_TESTS.md) for reproduction.
 Use the [v1.3 contract](DATABASE.md#v13-contract) and [approved outcomes](../PROJECT.md#milestone-31-approved-outcomes)
 where they supersede older requirements.
@@ -106,15 +106,15 @@ The [v1.3 scenarios](BUSINESS_LOGIC.md#acceptance-scenarios) also cover the
 | V13-10 | Lifecycle graph and independent review, stale or competing decisions | Primary, `lifecycle_rules.all_command_and_state_pairs`, `lifecycle.pending_freeze_scope_and_immutable_decisions`, `lifecycle.r13_three_way_decision`, `lifecycle.r14_replaced_manager_cannot_review_or_inherit_proposal` | Verified |
 | V13-11 | Approval freeze, allowed notes, withdrawal, deadlines, emergency and planned disablement | H, `lifecycle.planned_and_emergency_disable_then_repair`, `discussion.pending_freeze_resolution_and_reopening`, `lifecycle.r12_approval_races_deadline_revision`, `work.frozen_and_inactive_work_rejects_all_changes` | Verified |
 | V13-12 | Cancellation codes, duplicate safeguards, return ownership and retired route repair | G, `lifecycle.cancel_codes_pre_response_cancellation_and_retired_route_repair`, `lifecycle.duplicate_targets_history_scope_and_chains`, `lifecycle.reciprocal_duplicates_across_reviews` | Verified |
-| V13-13 | SLA replay, boundaries, conservation, changes and invalid evidence | Primary, G, S3, `sla`, `sla_services`, `evidence` | Verified across service and clock tests |
-| V13-14 | Critical response, provisional and alternate action credit, deadline guards and preserved breaches | E, `sla.provisional_credit_loss_and_alternate_mitigation`, `sla_services.critical_pending_loss_of_credit_and_deadline_revision`, `reporting.critical_provisional_missing_late_and_revised` | Verified |
+| V13-13 | SLA replay, boundaries, conservation and historical authority for cancellation, reopening and reactivation | Primary, G, S3, `sla`, `sla_services`, `evidence`, `reporting.m01_staff_cancellation_cannot_shorten_response` | Verified across service and clock tests |
+| V13-14 | Critical response, provisional and alternate action credit, deadline guards and preserved breaches | E, `sla.provisional_credit_loss_and_alternate_mitigation`, `sla_services.critical_pending_loss_of_credit_and_deadline_revision`, `reporting.critical_provisional_missing_late_and_revised`, `reporting.m02_retained_response_overdue_then_breached`, `reporting.m02_retained_action_before_and_after_late_mitigation`, `reporting.m02_retained_final_after_revision_and_cancellation`, `reporting.m02_missing_then_late_deadline` | Verified |
 | V13-15 | Bounded evaluator, recipient uniqueness, reassessment, read state, mention retirement and rollback | Primary, H, `sla_services.concurrent_evaluators_skip_held_lock`, `sla_services.threshold_failure_rolls_back_assignment_and_earlier_notification`, `discussion_races`, `inbox` | Verified |
 | V13-16 | Mock dispatch, masking, failure recovery, protected corrections and reconciliation | Primary, A–D, Race, `analysis.v13_16_multilingual_masking_and_versions`, `analysis_contracts`, `analysis_recovery`, `analysis_races` | Verified within synthetic boundary |
-| V13-17 | ReportService denominators, attribution, calendar, feedback and a read snapshot during concurrent assignment, classification and start | Primary, C, E–I, `reporting.concurrent_assignment_classification_and_start`, `reporting_calendar`, `reporting_analysis` | Verified |
+| V13-17 | ReportService denominators, attribution, calendar, feedback and a read snapshot during concurrent assignment, classification and start | Primary, C, E–I, `reporting.concurrent_assignment_classification_and_start`, `reporting_calendar`, `reporting_analysis`, `reporting.m03_cet_daily_keys_in_both_periods`, `reporting.version_bounded_batches_and_no_delivery`, retained SLA cases in V13-14 | Verified |
 
 ## Inventory and future work
 
-The [backend tests](../backend/tests) contain 344 discovery cases. Counts below are
+The [backend tests](../backend/tests) contain 355 discovery cases. Counts below are
 distinct tests. Repeating a scenario on a fresh project adds no new case.
 
 | Area | Modules and counts | Total |
@@ -126,20 +126,21 @@ distinct tests. Repeating a scenario on a fresh project adds no new case.
 | Discussion and inbox | discussion 12, discussion_inputs 4, discussion_races 10, inbox 9 | 35 |
 | Intake | intake 24, intake_requests 6 | 30 |
 | Lifecycle | lifecycle 29, lifecycle_rules 6 | 35 |
-| Reporting | reporting 17, reporting_analysis 3, reporting_calendar 4 | 24 |
-| Timing and evidence | sla 15, sla_services 33, evidence 16 | 64 |
+| Reporting | reporting 23, reporting_analysis 3, reporting_calendar 4 | 30 |
+| Timing and evidence | sla 15, sla_services 33, evidence 21 | 69 |
 | Complaint work | work 25, work_rules 5 | 30 |
 | Separate migration projects | migration_safeguards 7, migration_history 1 | 8 |
 
-The backend and migration inventory totals 352. The six existing
+The backend and migration inventory totals 363. The six existing
 [frontend health checks](../frontend/tests/health.test.mjs) exercise connection
 status only. They are separate from the PostgreSQL test projects.
 
 | ID | Status | Remaining owner and limit |
 | --- | --- | --- |
 | Transport | Deferred | Future authentication and HTTP integration must supply trusted identities and exercise external authorization and error handling. Frontend integration owns business screens and dashboard navigation. |
+| L-01 | Deferred to Milestone 6 | Concurrent dispatch with the same ownership handle can call a provider twice. Database finalization guards prevent duplicate committed outcomes. Require single dispatch per handle and a concurrency test before enabling live providers. |
 | Live analysis | Deferred | Future provider integration and governance own D-66, D-67 and D-69, production masking, calibration, retention and real provider validation. No model quality claim follows from scripted responses. |
 | Operations | Deferred | Future operations work owns deployment scheduling, delivery beyond the inbox and production load validation. Synthetic clocks and query counts establish no throughput guarantee. |
 | Later product scope | Deferred | Product and engineering retain attachments, shifts, automatic allocation, formal transfer queues and materialized analytics per the [delivery plan](BUSINESS_LOGIC.md#incremental-delivery). |
 
-The independent Milestone 3 engineering review remains separate.
+The final independent review gave a conditional go. [Focused regressions](INTEGRITY_TESTS.md#final-pre-merge-regressions) cover M-01 through M-03.

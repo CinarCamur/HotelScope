@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from sqlalchemy import Date, and_, any_, cast, func, or_, select
+from sqlalchemy import and_, any_, func, or_, select
 
 from app.models import (
     AIFeedback as Feedback, AnalysisIssue as Issue, AnalysisRun as Run, AnalysisStep as Step,
@@ -10,6 +10,7 @@ from app.models import (
 )
 from app.models.enums import AnalysisStatus, FeedbackType, IssueDisposition
 
+from .calendar import local_day
 from .contracts import Analysis, Rate, Reviews, Version
 
 
@@ -32,7 +33,7 @@ async def review_status(session, scope):
     return counts
 
 
-async def reviews(session, scope, window, timezone, observed):
+async def reviews(session, scope, window, zone, observed):
     live = select(Complaint.id).where(
         Complaint.hotel_id == Review.hotel_id, Complaint.review_id == Review.id,
         Complaint.deleted_at.is_(None), Complaint.created_at <= observed,
@@ -51,27 +52,27 @@ async def reviews(session, scope, window, timezone, observed):
             and_(Run.manual_decision.is_(None), Run.status == "COMPLETED", outcome == "NO_COMPLAINT"),
         ),
     ).exists()
-    day = cast(func.timezone(timezone, Review.created_at), Date)
-    rows = await session.execute(
-        select(ReviewSource.code, day, Review.analysis_status, func.count(),
-               func.count().filter(empty), func.count().filter(empty, confirmed),
-               func.count().filter(empty, live.exists()))
+    # Stream scoped facts in bounded batches. PostgreSQL can interpret a zone
+    # name such as CET as a fixed abbreviation instead of the ZoneInfo rules.
+    rows = await session.stream(
+        select(ReviewSource.code, Review.created_at, Review.analysis_status, empty, confirmed, live.exists())
         .select_from(Review).join(Review.source)
         .where(*scope, Review.created_at >= window.start, Review.created_at < window.stop)
-        .group_by(ReviewSource.code, day, Review.analysis_status)
-        .order_by(day, ReviewSource.code, Review.analysis_status)
+        .execution_options(yield_per=100)
     )
     source, daily = Counter(), Counter()
     status = Counter(dict.fromkeys(AnalysisStatus, 0))
     without = no_complaint = cancelled = 0
-    for code, date, state, count, missing, genuine, invalid in rows:
-        source[code] += count
-        daily[date] += count
-        status[state] += count
-        without += missing
-        no_complaint += genuine
-        cancelled += invalid
-    return Reviews(submitted=status.total(), by_source=source, by_day=daily, analysis_status=status,
+    async for code, created, state, missing, genuine, has_tickets in rows:
+        source[code] += 1
+        daily[local_day(created, zone, window)] += 1
+        status[state] += 1
+        if missing:
+            without += 1
+            no_complaint += genuine
+            cancelled += has_tickets
+    return Reviews(submitted=status.total(), by_source=source, by_day=dict(sorted(daily.items())),
+                   analysis_status=status,
                    completed_without_valid_complaints=without, confirmed_no_complaint=no_complaint,
                    cancelled_only=cancelled)
 

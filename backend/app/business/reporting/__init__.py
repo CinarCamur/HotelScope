@@ -108,7 +108,7 @@ async def _report(session, identity, request):
         for row in rows:
             ledger = batch[row.complaint_id]
             result = ledger.evaluate(row, observed)
-            if not matches(request.sla_state, result.timing):
+            if not matches(request.sla_state, result.timing, row.status):
                 continue
             for activity in history:
                 activity.add(row, ledger.events, result.timing)
@@ -119,7 +119,7 @@ async def _report(session, identity, request):
                 related.add(row.review_id)
             for window, volume in zip(periods, volumes):
                 if window.contains(row.created_at):
-                    volume.add(row, zone)
+                    volume.add(row, zone, window)
         if len(rows) < BATCH:
             break
         page = query.where(Complaint.id > rows[-1].complaint_id)
@@ -135,7 +135,7 @@ async def _report(session, identity, request):
             return TeamReport(**snapshot, department_id=department, selected=Period(**metrics))
         reports.append(HotelPeriod(
             **metrics, complaints_by_source=volume.source,
-            reviews=await reviews(session, scope, window, timezone, observed),
+            reviews=await reviews(session, scope, window, zone, observed),
             analysis=await analysis(session, scope, window, observed, actor.hotel_id),
             departments={k: v.result() for k, v in sorted(activity.departments.items())},
             assignees={k: v.result() for k, v in sorted(activity.assignees.items())},

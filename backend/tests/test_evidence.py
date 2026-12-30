@@ -33,6 +33,78 @@ class EvidenceTests(LifecycleFixture):
             self.assertEqual(await _candidate(self.local.id, self.current().review_id, self.key),
                              "unavailable")
 
+    async def test_m01_wrong_team_reopen_blocks_work_but_allows_emergency(self):
+        await self.running("LOW")
+        await self.employee.resolve(self.request(solution="Fixed"))
+        self.append("STATUS", self.other_lead, previous_status="RESOLVED", new_status="REOPENED")
+        ticket = self.current()
+        ticket.status, ticket.resolved_at, ticket.resolution_note = "REOPENED", None, None
+        self.db.commit()
+        await self.unavailable()
+        with self.assertRaises(Conflict):
+            await self.employee.start(self.request())
+        before = [e.id for e in self.current().history]
+        await self.admin.deactivate_membership(self.disable | dict(emergency=True))
+        with self.assertRaises(AccessDenied):
+            await service(self.staff, QueueService).detail(self.lookup)
+        self.assertTrue((await self.detail()).cleanup_required)
+        self.assertEqual(self.current().assigned_to, self.staff.id)
+        self.assertEqual([e.id for e in self.current().history], before)
+
+    async def test_m01_team_manager_cannot_reactivate(self):
+        await self.supervise.cancel(self.request(reason="Check", cancellation_code="OTHER"))
+        self.append("STATUS", self.lead, previous_status="CANCELLED", new_status="OPEN")
+        self.current().status = "OPEN"
+        self.db.commit()
+        await self.unavailable()
+        with self.assertRaises(Conflict):
+            await self.manage.start(self.request())
+
+    async def test_m01_closed_membership_cannot_cancel_after_departure(self):
+        self.close_membership(self.lead)
+        self.append("STATUS", self.lead, previous_status="OPEN", new_status="CANCELLED",
+                    cancellation_code="OTHER")
+        self.current().status = "CANCELLED"
+        self.db.commit()
+        self.assertIsNone((await self.detail()).sla)
+        with self.assertRaises(Conflict):
+            await self.manage.reactivate(self.request(reason="Return"))
+
+    async def test_m01_legacy_cancellation_does_not_exempt_new_events(self):
+        self.key, self.lookup = self.ticket.id, self.ticket_lookup
+        self.append("STATUS", self.reception, new_status="OPEN", evidence_version=1,
+                    created_at=self.ticket.created_at)
+        self.append("STATUS", self.staff, previous_status="OPEN", new_status="CANCELLED",
+                    evidence_version=1)
+        self.current().status = "CANCELLED"
+        self.db.commit()
+        await self.manage.reactivate(self.request(reason="Return"))
+        self.assertIsNotNone((await self.detail()).sla)
+        self.append("STATUS", self.staff, previous_status="OPEN", new_status="CANCELLED",
+                    cancellation_code="OTHER")
+        self.current().status = "CANCELLED"
+        self.db.commit()
+        self.assertIsNone((await self.detail()).sla)
+
+    async def test_m01_original_managers_survive_replacement(self):
+        manager = self.member("HOTEL_MANAGER")
+        self.db.commit()
+        await self.supervise.cancel(self.request(reason="Check", cancellation_code="OTHER"))
+        await service(manager).reactivate(self.request(reason="Valid"))
+        await self.running("LOW")
+        await self.employee.resolve(self.request(solution="Fixed"))
+        await self.supervise.reopen(self.request(reason="Again"))
+        for member in (self.lead, manager):
+            await self.admin.deactivate_membership(self.disable | dict(membership_id=member.id))
+            self.db.refresh(member)
+            self.now = member.deactivated_at
+            self.member("STAFF", self.other, user_id=member.user_id)
+            self.db.commit()
+        self.assertIsNotNone((await self.detail()).sla)
+        await self.employee.start(self.request())
+        await self.work.route(self.request(department_id=self.other.id, reason="Transfer"))
+        self.assertIsNotNone((await self.detail()).sla)
+
     async def test_r01_emergency_defers_only_inconsistent_running_owner(self):
         await self.running()
         other = await self.create()

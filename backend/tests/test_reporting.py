@@ -1,6 +1,6 @@
 """V13-17. Committed, synthetic PostgreSQL fixtures only."""
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 from app import models as m
 from app.business import reporting
-from app.business.errors import AccessDenied
+from app.business.errors import AccessDenied, Conflict
 from app.business.reporting import ReportService
 from app.business.sessions import business_engine
 from tests.test_intake import issue, writer
@@ -24,6 +24,120 @@ class ReportingTests(SlaFixture):
 
     async def report(self, member=None, **options):
         return await service(ReportService, member or self.manager).report(self.site | options)
+
+    async def test_m01_staff_cancellation_cannot_shorten_response(self):
+        await self.create()
+        row = self.current()
+        number = row.history[-1].event_number
+        self.save(m.ComplaintHistory(
+            **self.lookup, event_number=number + 1, event_type="STATUS", previous_status="OPEN",
+            new_status="CANCELLED", reason="Check", cancellation_code="OTHER",
+            changed_by=self.staff.id, created_at=self.base + 5 * MIN))
+        row.status = "CANCELLED"
+        self.db.commit()
+        self.at(35)
+        with self.assertRaises(Conflict):
+            await self.manage.reactivate(self.request(reason="Return"))
+        self.assertEqual(self.current().status, "CANCELLED")
+        self.assertIsNone((await self.detail()).sla)
+
+        # Even a complete historical suffix cannot turn this into a six-minute success.
+        transitions = ((35, "CANCELLED", "OPEN"), (36, "OPEN", "IN_PROGRESS"))
+        for sequence, (minute, previous, target) in enumerate(transitions, start=number + 2):
+            self.at(minute)
+            self.save(m.ComplaintHistory(
+                **self.lookup, event_number=sequence, event_type="STATUS",
+                previous_status=previous, new_status=target, reason="Return",
+                changed_by=self.manager.id, created_at=self.clock.instant))
+        row.status, row.first_response_at = "IN_PROGRESS", self.clock.instant
+        self.db.commit()
+        report = await self.report(status="IN_PROGRESS")
+        self.assertEqual(report.workload.unavailable_ledgers, 1)
+        p = report.selected.performance
+        self.assertEqual(p.response_sla.compliance.denominator, 0)
+        self.assertEqual(p.response_sla.compliance.excluded, 1)
+        self.assertIsNone(p.first_response.seconds)
+        with self.assertRaises(Conflict):
+            await self.manage.resolve(self.request(solution="Unsafe"))
+
+    async def test_m02_retained_response_overdue_then_breached(self):
+        await self.create("CRITICAL", "IMPROVEMENT")
+        self.at(1)
+        await self.change.classify(self.request(reason="Correction", severity="LOW",
+                                                complaint_type="OPERATIONAL"))
+        self.at(5)
+        self.assertEqual((await self.report(sla_state="overdue")).workload.actionable, 0)
+        self.at(7)
+        for options in ({}, dict(sla_state="overdue"), dict(sla_state="breached")):
+            r = await self.report(**options)
+            self.assertEqual(r.workload.critical_response_overdue, 1)
+            self.assertEqual(r.workload.response_overdue, 0)
+            self.assertEqual(r.selected.critical.response.breach.percent, 100)
+            self.assertIsNone(r.selected.performance.response_sla.compliance.percent)
+        await self.manage.start(self.request())
+        self.assertEqual((await self.report(sla_state="overdue")).workload.actionable, 0)
+        r = (await self.report(sla_state="breached")).selected
+        self.assertEqual(r.critical.response.breach.percent, 100)
+        self.assertEqual(r.performance.response_sla.compliance.percent, 100)
+
+    async def test_m02_retained_action_before_and_after_late_mitigation(self):
+        await self.critical()
+        await self.change.classify(self.request(reason="Correction", severity="MEDIUM"))
+        await self.deadline(1800)
+        self.at(1441)
+        r = await self.report(sla_state="overdue")
+        self.assertEqual(r.workload.missed_actions, 1)
+        self.assertEqual(r.workload.staff_overdue, 0)
+        self.assertEqual((await self.report(sla_state="measured")).workload.missed_actions, 1)
+        await self.manage.record_action(self.request(reason="Safety", interim_measure="Cover",
+                                                     action_plan="Repair"))
+        self.assertEqual((await self.report(sla_state="overdue")).workload.actionable, 0)
+        self.assertEqual((await self.report(sla_state="breached")).selected.critical.action.breach.percent, 100)
+
+    async def test_m02_missing_then_late_deadline(self):
+        await self.critical()
+        await self.change.classify(self.request(reason="Correction", severity="MEDIUM"))
+        await self.employee.submit(self.request(solution="Repair"))
+        self.at(1440)
+        self.assertEqual((await self.report(sla_state="overdue")).workload.backlog, 0)
+        self.at(1441)
+        r = await self.report(sla_state="overdue")
+        self.assertEqual(r.workload.missing_deadlines, 1)
+        self.assertIsNone(r.selected.critical.final.compliance.percent)
+        await self.deadline(1800)
+        self.assertEqual((await self.report(sla_state="overdue")).workload.backlog, 0)
+        self.assertEqual((await self.report(sla_state="breached")).workload.late_establishments, 1)
+
+    async def test_m02_retained_final_after_revision_and_cancellation(self):
+        await self.critical()
+        await self.change.classify(self.request(reason="Correction", severity="MEDIUM"))
+        await self.deadline(30)
+        self.at(31)
+        self.assertEqual((await self.report(sla_state="overdue")).workload.outstanding_final_breaches, 1)
+        await self.deadline(90, revision=True)
+        self.assertEqual((await self.report(sla_state="overdue")).workload.actionable, 0)
+        self.assertEqual((await self.report(sla_state="breached")).workload.historical_final_breaches, 1)
+        await self.manage.cancel(self.request(reason="Check", cancellation_code="OTHER"))
+        self.at(1441)
+        cancelled = await self.report(period="last_7", sla_state="overdue")
+        self.assertEqual(cancelled.workload.by_status["CANCELLED"], 0)
+        self.assertEqual(cancelled.selected.intake.complaints, 0)
+        await self.manage.reactivate(self.request(reason="Return"))
+        self.assertEqual((await self.report(sla_state="overdue")).workload.outstanding_final_breaches, 1)
+
+    async def test_m03_cet_daily_keys_in_both_periods(self):
+        self.local.timezone = "CET"
+        self.db.commit()
+        self.base = datetime(2027, 7, 4, 22, 30, tzinfo=UTC)
+        for minute in (-1440, 0):
+            self.at(minute)
+            await self.create()
+        r = await self.report(compare=True, severity="LOW")
+        for period, day in ((r.selected, date(2027, 7, 5)), (r.previous, date(2027, 7, 4))):
+            self.assertEqual(period.window.first_day, day)
+            self.assertEqual(period.window.last_day, day)
+            self.assertEqual(period.intake.by_day, {day: 1})
+            self.assertEqual(period.reviews.by_day, {day: 1})
 
     async def test_empty_and_comparison(self):
         r = await self.report(compare=True, status="RESOLVED")
@@ -294,6 +408,10 @@ class ReportingTests(SlaFixture):
 
     async def test_version_bounded_batches_and_no_delivery(self):
         keys = [uuid4() for _ in range(105)]
+        self.db.execute(sa.insert(m.Review), [dict(
+            **self.site, created_by=self.manager.id, source_id=self.source, original_text="Synthetic",
+            idempotency_key=uuid4(), created_at=self.base, updated_at=self.base,
+        ) for _ in keys])
         self.db.execute(sa.insert(m.Complaint), [dict(
             **self.site, id=key, review_id=self.review.id, title="Synthetic", description="Test",
             created_by=self.manager.id, manual_request_version=2, manual_request_key=uuid4(),
@@ -329,6 +447,8 @@ class ReportingTests(SlaFixture):
         finally:
             sa.event.remove(engine, "before_cursor_execute", capture)
         self.assertEqual(before, inventory())
+        self.assertEqual(r.selected.reviews.by_day, {self.base.date(): 105})
+        self.assertEqual(r.selected.intake.by_day, {self.base.date(): 105})
         self.assertEqual(r.selected.performance.reactivations, 1050)
         self.assertEqual(r.selected.performance.cancellations, 1050)
         self.assertEqual(r.workload.staff_overdue, 105)

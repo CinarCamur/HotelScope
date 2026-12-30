@@ -81,6 +81,10 @@ Authorized queue and detail items include `sla` at a common statement instant. T
 
 Live commands, queues, details and scheduled checks validate historical actors against the membership referenced by each event, including closed memberships, and reconstruct department and ownership from assignment details. Approval requires an independent user and the original solution. An interim plan needs running work and a preceding deadline. Resolution time and wording must agree before reopening. Each measured assessment must agree with its own hotel-scoped immutable policy, including retired and legacy versions. A future event makes live timing unavailable.
 
+For version 2 cancellations and reopenings, the original same-hotel membership must identify a hotel manager or a department manager supervising the route at that event. Only a hotel manager can reactivate. The event must fall between joining and deactivation, allowing equality. Later replacement, deactivation or transfer preserves valid history. Version 1 evidence keeps its legacy allowances. New events on a legacy ticket still require version 2 checks.
+
+An unauthorized cancellation cannot subtract time from a response. A contradictory ledger makes timing unavailable throughout replay, excludes the outcome from compliance and blocks subsequent operational changes. [Emergency revocation](PERMISSIONS.md#workflow-overrides) still disables access and leaves unsafe assignment cleanup for manager review.
+
 For deterministic clock replay call `calculate(ticket, events, instant)` with the complete current snapshot, its ordered timing evidence and an aware instant. The calculation recovers original terms backwards, captures the result at the requested instant and validates the remaining transitions, proposal references and final snapshot. A contradictory suffix invalidates the result. Pure clock fixtures alone cannot establish actor authority or verify missing policy records. See [reporting](REPORTING.md) for calendar cohorts and aggregated outcomes.
 
 ## Worked examples
@@ -96,6 +100,8 @@ A HIGH Operational ticket opens at 09:00. Work starts at 09:04. Submit at 09:20,
 ### Cancellation before first response
 
 An unanswered ticket opens at 08:00 with a ten-minute response target. Cancel at 08:03 and reactivate at 09:03. Its assessed response_due_at remains 08:10. The effective deadline is 09:10. Starting at 09:09 gives 69 − 60 = 9 response minutes. A later cancellation cannot change this result. For Critical Improvement the action deadline remains 24 wall-clock hours after creation.
+
+If a Critical Improvement ticket becomes LOW Operational at minute one with a ten-minute response budget, the original five-minute response remains due. At minute seven an unanswered ticket matches the [overdue filter](REPORTING.md#visibility-and-filters). Starting then clears that outstanding response and preserves a critical breach alongside an on-time ordinary response.
 
 ### Late triage and a changed policy
 

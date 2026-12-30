@@ -5,7 +5,7 @@ Repeat the whole shell block with a new ID for each of the other two suites.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 344 discoverable tests, including 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 24 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 16 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 to v1.3, Alembic check and all 355 discoverable tests, including 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -139,7 +139,19 @@ The backend block includes [V13-04 and V13-16](ANALYSIS.md). For a focused run a
 
 ### Reporting checks
 
-The [reporting suite](REPORTING.md#synthetic-examples-and-checks) includes four offline tests and 20 isolated cases. For a focused backend run append `python -m unittest -v tests.test_reporting_calendar tests.test_reporting tests.test_reporting_analysis` after the test service name in the backend command. Preserve the fresh project, normal migration dependencies and cleanup. V13-17 covers calendar boundaries, current and historical attribution, explicit human decisions, distinct feedback and SLA outcomes. Additional checks interleave independent writes with reporting, inspect transaction settings and count queries across history batches.
+The [reporting suite](REPORTING.md#synthetic-examples-and-checks) includes four offline tests and 26 isolated cases. For a focused backend run append `python -m unittest -v tests.test_reporting_calendar tests.test_reporting tests.test_reporting_analysis` after the test service name in the backend command. Preserve the fresh project, normal migration dependencies and cleanup. V13-17 covers calendar boundaries, current and historical attribution, explicit human decisions, distinct feedback and SLA outcomes. Additional checks interleave independent writes with reporting, inspect transaction settings and count queries across history batches.
+
+### Final pre-merge regressions
+
+For the 14 focused checks, append the following arguments after `test` in the backend run command on a fresh project. Use a separate fresh project for full discovery.
+
+```text
+python -m unittest -v -k test_m0 -k version_bounded_batches -k test_local_midnight -k test_short_and_long_days tests.test_evidence tests.test_reporting tests.test_reporting_calendar
+```
+
+- M-01 / V13-13. [Evidence fixtures](../backend/tests/test_evidence.py) cover wrong-team reopening with emergency revocation, department-manager reactivation, membership timing, later replacements and version 1 history followed by version 2 events. [Reporting](../backend/tests/test_reporting.py) rejects a staff cancellation at minute five and excludes the apparent six-minute response even with a complete suffix.
+- M-02 / V13-14 and V13-17. Reclassify before the five-minute limit. Compare outstanding and historical filters after response, late action, missing and late deadline establishment, revision, cancellation and reactivation. Verify ordinary and critical rates independently.
+- M-03 / V13-17. Verify CET dates across both periods, Istanbul midnight, DST folds and gaps, and UTC batching across 105 reviews and 105 tickets. Full discovery also exercises skipped dates and report authorization.
 
 ### Acceptance scenario boundaries
 
