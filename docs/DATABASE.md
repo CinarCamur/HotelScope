@@ -1,5 +1,7 @@
 # HotelScope database design
 
+The [proposed v1.4 authentication inventory](AUTHENTICATION.md#proposed-v14-database) and [upgrade safeguards](AUTHENTICATION.md#migration-and-recovery) are design records only. The installed schema must be checked separately. The repository head remains v1.3.
+
 ## v1.3 contract
 
 The [v1.3 migration](../backend/alembic/versions/b83c29e41f06_database_v13.py) and ORM models implement the persistence delta for the [approved product outcomes](../PROJECT.md#milestone-31-approved-outcomes). The repository head is `b83c29e41f06`, following `a137d82f0c49`. Use the [migration instructions](../README.md#migrations) to check an individual installation. Internal services include scoped reads, [manual intake](BUSINESS_LOGIC.md#intake-and-replay), triage, ownership and [complaint lifecycle](BUSINESS_LOGIC.md#complaint-lifecycle).

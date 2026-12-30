@@ -1,5 +1,7 @@
 # Permissions for Milestone 3
 
+Milestone 4.1 approves [identity and membership boundaries](AUTHENTICATION.md#identity-and-membership-lifecycle) for future implementation. Self-service password changes will confer no global administrative authority. Trusted operators are outside the four hotel roles. The [planned last-manager check](AUTHENTICATION.md#changes-to-access) will preserve the existing emergency exception. This matrix describes authority and does not imply that all administrative operations or HTTP routes exist.
+
 [Approved outcomes](../PROJECT.md#milestone-31-approved-outcomes) override v1.2 where stated. This consolidated service matrix retains the [baseline privacy rules](DATABASE.md#authorization-and-privacy). The remaining operational defaults are proposed, including the explicit review items in the [decision register](BUSINESS_LOGIC.md#decision-register). Deny unlisted actions. All permissions require live ancestors and current active user, hotel, membership, role and applicable department. Check hotel scope before any disclosure.
 
 “Team” means the complaint's current department matches the caller's active department in the same hotel. “Owner” additionally requires the caller's membership as assignee. A hotel manager has no membership department. Department managers, STAFF and receptionists require a department. Reception's intake team is not a grant to browse that team.

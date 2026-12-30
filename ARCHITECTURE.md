@@ -59,6 +59,12 @@ The suggested Choice confidence threshold of 0.90 is an experiment. Calibrate it
 
 Reference: [OpenAI Decisions API guide](https://developers.openai.com/api/docs/guides/decisions).
 
+## Milestone 4.1 authentication design
+
+The [approved authentication architecture](docs/AUTHENTICATION.md) is planned. React will send an opaque session cookie through the same-origin API proxy. FastAPI will verify credentials and persistent sessions through a separate restricted PostgreSQL login and supply a request-scoped [IdentityProvider](backend/app/business/actors.py). Business operations will retain their restricted engine, transactional actor resolution and existing projections. Health probes, worker authority and the two-layer analysis policy remain independent.
+
+The proposed [v1.4 design](docs/AUTHENTICATION.md#proposed-v14-database) extends v1.3. Its [installation sequence](docs/AUTHENTICATION.md#migration-and-recovery) preserves both historical revisions and separates schema-owner provisioning from migrator-owned objects. No authentication service, browser session or v1.4 revision ships in 4.1.
+
 ## Milestone 3 service design
 
 The [product decisions](PROJECT.md#milestone-31-approved-outcomes) govern the [v1.3 contract](docs/DATABASE.md#v13-contract). The repository includes the successor migration, ORM models, business sessions, actor resolution, scoped read projections and transactional [intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [complaint work](docs/BUSINESS_LOGIC.md#complaint-work-and-queues) and [lifecycle](docs/BUSINESS_LOGIC.md#complaint-lifecycle) services. Milestone 3.7 adds [SLA calculation](docs/SLA.md#reading-results) and a [bounded evaluator](docs/NOTIFICATIONS.md#running-the-evaluator) using the same session infrastructure. Milestone 3.8 adds [discussion](docs/BUSINESS_LOGIC.md#internal-notes) and [inbox](docs/NOTIFICATIONS.md#inbox) services. They share the existing membership resolver, complaint scope, session factory and transactional notification writer. Milestone 3.9B implements [analysis ownership, the deterministic provider and human decisions](docs/ANALYSIS.md) without external requests. Milestone 3.9C uses one read-only repeatable-read snapshot per [report](docs/REPORTING.md) with the restricted business session and shared actor and ledger checks.

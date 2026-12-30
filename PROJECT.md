@@ -50,3 +50,9 @@ The outcomes below define the intended workflows. The repository contains the [v
 The first service test follows a receptionist recording two problems in a single visit. Housekeeping takes the linen issue and Maintenance takes the AC issue. Each team can work independently. Reception can check its receipt without seeing internal notes. A manager can follow both tickets back to the same review.
 
 The first delivery covers service behavior with synthetic fixtures. Live AI, authentication, public routes and dashboards are later integration steps. The [workflow guide](docs/BUSINESS_LOGIC.md) defines the test cases and reporting requirements. See [permissions](docs/PERMISSIONS.md), [SLA targets](docs/SLA.md) and [notifications](docs/NOTIFICATIONS.md).
+
+## Milestone 4.1 approved scope
+
+The [authentication decision record](docs/AUTHENTICATION.md) approves the design only. Milestone 4 will let staff sign in, see their own eligible hotels, manage their password and sign out on one or all devices. An account with no eligible hotel has no business access. The synthetic demonstration will cover all four roles without external email.
+
+Trusted operators will provision global identities and initial hotel managers and handle suspension and recovery. Hotel managers will administer memberships only within their own hotel. Protect the last eligible manager during planned changes and preserve immediate emergency revocation. The [delivery plan](docs/AUTHENTICATION.md#delivery-and-acceptance) keeps general business HTTP routes in Milestone 5. Real deployment requires a security review and approved retention policy.

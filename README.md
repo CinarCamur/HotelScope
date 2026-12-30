@@ -2,6 +2,8 @@
 
 HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.3](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). The backend also implements [lifecycle commands](docs/BUSINESS_LOGIC.md#complaint-lifecycle), [SLA evaluation](docs/SLA.md#reading-results), [internal notes and mentions](docs/BUSINESS_LOGIC.md#internal-notes) and the [in-app inbox](docs/NOTIFICATIONS.md#inbox). Milestone 3.9B includes [mock analysis, comparison and evaluation](docs/ANALYSIS.md). Milestone 3.9C adds [manager reports](docs/REPORTING.md). These are internal Python services. Authentication, HTTP business routes, workflow screens and live AI integration remain planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
 
+**Milestone 4.1 is design only.** See the [approved authentication decisions](docs/AUTHENTICATION.md) and [planned endpoints](docs/AUTHENTICATION.md#http-contract). The instructions below still target v1.3. No authentication settings, accounts, commands or migration are required after pulling this documentation.
+
 ## Prerequisites
 
 Use Docker Desktop with Linux containers on Windows or macOS (Intel or Apple Silicon). Use Docker Engine **25.0+** for the [health check start interval](https://docs.docker.com/reference/dockerfile/#healthcheck) and Docker Compose **2.20.2+**. Check with `docker version` and `docker compose version`. No host Python, Node.js or database installation is needed.

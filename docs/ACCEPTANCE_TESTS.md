@@ -1,5 +1,7 @@
 # Milestone 3.9D acceptance evidence
 
+The [Milestone 4 acceptance plan](AUTHENTICATION.md#delivery-and-acceptance) is prospective. This historical evidence covers injected identities. It does not certify browser authentication, v1.4 or external business routes.
+
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the
 timeline and [isolated run instructions](INTEGRITY_TESTS.md) for reproduction.

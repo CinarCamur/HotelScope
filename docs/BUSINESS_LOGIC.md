@@ -109,6 +109,8 @@ Milestone 3.8 implements [DiscussionService](../backend/app/business/discussion.
 
 ## Transactions and races
 
+For proposed authentication operations see [session concurrency](AUTHENTICATION.md#sessions-and-concurrency) and [changes to access](AUTHENTICATION.md#changes-to-access). Milestone 4.1 leaves the implemented hotel-local deactivation and transaction behavior below unchanged.
+
 Follow [service boundaries](../ARCHITECTURE.md#proposed-transaction-and-integration-boundaries) and [v1.2 lock order](DATABASE.md#lock-order-and-active-references) at READ COMMITTED.
 
 1. For membership/account administration take affected users first. Lock hotel rows FOR SHARE for normal writes and FOR UPDATE from the outset for eligibility, retirement, suspension, policy replacement or other administrative changes affecting selection. Order multiple rows in each group by ascending UUID. Never upgrade a shared hotel lock in place.

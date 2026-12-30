@@ -1,5 +1,7 @@
 # Isolated database integrity tests
 
+These instructions cover the existing v1.3 suites. The [planned authentication regressions](AUTHENTICATION.md#permanent-regressions) will extend them after 4.1. No v1.4 test project or command is available yet.
+
 Run from the repository root with Docker Compose. Choose **one** suite per fresh project.
 Repeat the whole shell block with a new ID for each of the other two suites.
 

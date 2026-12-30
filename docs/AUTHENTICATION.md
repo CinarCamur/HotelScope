@@ -1,0 +1,279 @@
+# HotelScope authentication and identity
+
+**Milestone 4.1 · Approved architecture and product decisions · Documentation only**
+
+This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The database layout, function contracts, HTTP representations and test plan specify the proposed implementation. They are not installed features. Examples of tuning values and operational procedures remain subject to verification.
+
+| Boundary | Status |
+| --- | --- |
+| Milestone 3 | [v1.3](DATABASE.md#v13-contract) at `b83c29e41f06`, restricted SQLAlchemy services, trusted synthetic principals, [internal acceptance evidence](ACCEPTANCE_TESTS.md), FastAPI health probe and React connection status |
+| Milestone 4 | Planned authentication, account tooling, browser identity and integration with those services. No successor migration, usable demo accounts or authentication routes in 4.1 |
+| Milestone 5 | General business REST APIs, including hotel membership administration and external enforcement of the [permission matrix](PERMISSIONS.md) |
+
+**Reading guide**
+
+- [Decisions](#decision-register) · [Accounts and memberships](#identity-and-membership-lifecycle) · [Legacy users](#legacy-users)
+- [Authentication flow](#authentication-and-authorization-flow) · [Sessions](#sessions-and-concurrency) · [HTTP contract](#http-contract)
+- [Database](#proposed-v14-database) · [Privileges](#ownership-and-privileges) · [Migration and recovery](#migration-and-recovery)
+- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#checks-before-implementation)
+
+## High-level design
+
+React will submit credentials to FastAPI through the same-origin proxy. The backend will throttle attempts, verify Argon2id credentials through a restricted database path and commit a PostgreSQL session and security evidence before setting an HttpOnly cookie. The browser holds a random secret. PostgreSQL stores its digest and enforces a persistent, revocable lifetime through the application’s session checks.
+
+FastAPI will translate a valid session into a global user UUID. Each business operation will resolve that user's current authority for the requested hotel inside its own transaction. A suspended user, expired session or unavailable authentication store cannot authorize a request. Recovery will require a trusted operator and single-use evidence. This fits the current React, FastAPI and PostgreSQL Compose deployment without another server. The health probe cannot establish authentication readiness.
+
+## Decision register
+
+The letters retain the alternatives from the 4.1 review. Each row gives the selected behavior, its rationale, the security tradeoff and the delivery boundary.
+
+### Architecture and persistence
+
+| ID | Approved choice and rationale | Alternatives and security implications | Boundary |
+| --- | --- | --- | --- |
+| AUTH-D01 | **A** PostgreSQL opaque sessions in HttpOnly cookies support immediate server revocation and independent devices. | JWT access and refresh pairs help distributed clients but require rotation and revocation state. Signed client sessions simplify storage but complicate logout. Accept a database lookup and protect against CSRF. | 4.2–4.5, no JWT or refresh endpoint |
+| AUTH-D02 | **C** Dedicated restricted login with narrow credential functions limits verifier exposure. | Expanded business grants break isolation. Direct credential column grants to an auth login are simpler but allow bulk reads. Privileged functions require explicit ownership, safe name resolution and execute tests. | 4.2–4.3, no business credential grants |
+| AUTH-D03 | **C** Persist sessions, single-use tokens and append-only security events together for revocation, recovery and accountability. | Sessions alone lose auditability. Sessions plus events lack atomic redemption evidence. Three tables increase privacy and retention obligations. | 4.2, synthetic data only |
+| AUTH-D04 | **B** Add nullable `users.activated_at` alongside `is_active`. Record first activation separately from current eligibility. | A flag alone conflates pending and suspended users. A full status enum duplicates existing lifecycle fields. A null timestamp fails closed even for an active legacy row. | 4.2 and 4.6, no inferred activation |
+| AUTH-D05 | **A** Trusted operator tooling separates global authority from hotel roles. | A web administrator expands the privileged surface. Giving managers global control risks cross-hotel takeover. Offline operations require verified operator access and attribution. | 4.6, no fifth business role or public bootstrap |
+
+### People and access
+
+| ID | Approved choice and rationale | Alternatives and security implications | Boundary |
+| --- | --- | --- | --- |
+| AUTH-D06 | **B** Employees activate with single-use codes and choose their passwords. **C** Direct provisioning makes synthetic demos repeatable. | Temporary passwords expose usable credentials to administrators. Direct provisioning bypasses employee activation and must be restricted to verified synthetic environments. | 4.6 and 4.9 |
+| AUTH-D07 | **A** Operator-assisted single-use recovery works without email. | Automated email needs verified delivery. Omitting recovery strands users. Operator identity checks must prevent social engineering. | 4.6, no public recovery request |
+| AUTH-D08 | **B** Prevent planned loss of the final eligible manager. Allow emergency revocation even for that manager. | Always blocking removal retains compromised access. Unrestricted removal risks accidental lockout. Only trusted recovery can restore missing authority. | 4.6, retain emergency regressions |
+| AUTH-D09 | **A** A valid user with zero eligible memberships can manage their own account with an empty hotel list. | Rejecting login or automatically disabling the account confuses employment with identity. No hotel data or operations are available without live authority. | 4.5–4.7 |
+
+### Sessions, credentials and deployment
+
+| ID | Approved choice and rationale | Alternatives and security implications | Boundary |
+| --- | --- | --- | --- |
+| AUTH-D10 | **B** Expire after 30 idle minutes or 8 hours total, whichever comes first. | A shorter idle limit reduces unattended exposure but interrupts work. Longer sessions increase exposure on shared devices. | 4.4, server time |
+| AUTH-D11 | **B** Limit each user to five concurrent sessions. Atomically revoke the oldest active session on overflow. | One device disrupts legitimate work. Unlimited devices accumulate forgotten credentials. Concurrent logins must serialize. | 4.4, across all hotels |
+| AUTH-D12 | **A** Revoke every session on password change or recovery, including the requesting device. | Rotating only the current session adds complexity. Retaining old sessions preserves stolen access. Require fresh login. | 4.4–4.6 |
+| AUTH-D13 | **A** No remember-me persistence on shared workstations. | Optional long-lived cookies increase exposure. Trusted-device registration needs additional controls. Browser closure is unreliable. | Entire Milestone 4 |
+| AUTH-D14 | **A** Accept 15–128 characters and reject blocklisted passwords. Argon2id protects stored verifiers. | Shorter composition-based rules encourage predictable choices. Shorter passwords with MFA require another factor. Bound hashing resources and allow password managers. | 4.3, all password-setting paths |
+| AUTH-D15 | **A** Defer MFA for the synthetic academic demonstration. | Manager-only or universal MFA reduces password compromise risk but adds enrollment and recovery work. Require a production readiness review before real deployment. | Demo only, no production clearance |
+| AUTH-D16 | **A** Retain synthetic security evidence for the disposable demo environment lifetime. | Indefinite production storage increases privacy exposure. A fixed real retention period needs governance. Expiry still applies to every credential. | Separate approved production policy required |
+
+## Identity and membership lifecycle
+
+A `users.id` UUID identifies one person across hotels. Email is a reserved login identifier. A `hotel_memberships.id` identifies one employment context. Preserve one active membership per user and hotel. Preserve closed memberships, historical actor IDs and original role and department attribution. Never repurpose an identity or transfer its history.
+
+| Operation | Authority and conditions | Result |
+| --- | --- | --- |
+| Create identity | Trusted operator verifies the intended person and email. No public registration. | New user inactive, activation null, mandatory hash populated with an unusable verifier of a discarded random secret. Reserve email even after deletion. |
+| Activate | Operator privately delivers a code to the verified employee. Require the pending state, current valid activation grant and new password. | Atomically consume the code, set the real password, first activation instant and active flag, and record evidence. Require login. |
+| Bootstrap or recover hotel | Trusted operator verifies hotel and intended activated, eligible person. Check expected manager state under lock. | Create a fresh HOTEL_MANAGER membership without a department. Never replace an incumbent or reset an existing credential implicitly. |
+| Enroll or change employee | Hotel manager acts only within their own hotel with a validated target, permitted role and eligible same-hotel department. | HOTEL_MANAGER has no department. DEPARTMENT_MANAGER, STAFF and RECEPTIONIST require one. Close and flush before replacement in one transaction. |
+| Select hotel | Return only the caller's currently eligible hotel choices. | Zero means identity access only, one selects automatically, multiple display a chooser. Keep selection per tab. A hotel ID requests scope only. |
+| Change password | Account owner presents a live session, valid CSRF proof, current password and policy-compliant new password. | Replace verifier and invalidate all sessions and outstanding codes atomically. |
+| Recover password | Trusted operator verifies identity independently and privately issues a reset code for an activated, eligible account. | Single successful redemption sets a new password and invalidates all sessions and other codes. No automatic login, activation or reinstatement. |
+
+**Onboarding privacy.** A manager may authorize a local membership using a verified referral scoped to the intended hotel and person. Route unresolved enrollment privately to the operator. Never expose a global email lookup, arbitrary user-ID search, global existence flag or other hotel roster. Use the same external acknowledgement for unknown, pending, suspended and already registered addresses. Do not attach an account on email knowledge alone. Verify the intended person and recheck manager scope before committing. Existing users keep their credentials and unrelated memberships.
+
+### Legacy users
+
+Add `activated_at` with no default or backfill. Leave every existing hash, active flag, reservation, membership, timestamp and historical reference untouched. Neither a valid-looking hash, a fixture placeholder, `last_login_at` nor membership history proves activation, mailbox ownership or successful verification. Do not generate grants, synthetic events or credentials during migration.
+
+Login and session validation require `activated_at IS NOT NULL`, `is_active` and no deletion. A legacy null is **not sufficient evidence of a pending invitation**. Deny automatic activation and password reset. Require operator review of identity, account restrictions and retained memberships before an explicit enrollment with fresh credentials. Record the actual activation time only on completion. Never repurpose a disabled or deleted row through activation. Resolve ambiguous restrictions manually. An activation timestamp is not email-verification evidence.
+
+Only trusted tooling may issue or reissue an activation grant. Require recorded enrollment authorization for that user, with no subsequent suspension or deletion. Neither a pending account nor a suspended pending account has an activation timestamp. Use the operator's issuance and suspension events plus the outstanding grant to distinguish them. Ambiguous or missing evidence requires operator review. Record a new authorization only after that review, never by reconstructing history.
+
+Before enabling access, inventory hotels whose managers cannot authenticate after upgrade. Arrange verified enrollment or trusted recovery. Do not count an unactivated, suspended or deleted account as a usable last manager. Preserve historical Milestone 3 fixtures as internal principals with no implicit browser login.
+
+### Changes to access
+
+- **Planned changes.** Apply the [administrative lock order](BUSINESS_LOGIC.md#transactions-and-races). Lock all affected users by UUID before discovering their hotel set, then affected hotels in UUID order FOR UPDATE from the outset. Re-read eligibility and count distinct eligible hotel managers in the resulting state. Reject planned closure, demotion, replacement or global disablement that removes the last one. Serialize competing changes. Follow existing frozen-work settlement, assignment repair, notification and evidence rules. Complete local cleanup before planned global closure.
+- **Hotel emergency.** Preserve [DeactivationService](../backend/app/business/deactivation.py). Revoke local eligibility even for the last manager. Inconsistent evidence must not block revocation. Leave inconsistent work untouched, retain frozen assignments, clear eligible running assignments with evidence and expose manager cleanup. Required database writes still commit together or roll back. No automatic approval or promotion. Other hotels and the global password remain unaffected.
+- **Global emergency.** Only a trusted operator can suspend the account. Under ordered user and affected hotel locks disable login, revoke every session and outstanding code and record the emergency in one short transaction. Do not condition this security action on reconstructing a complaint ledger. Preserve frozen and disputed evidence for separately authorized local remediation. A failed commit is not a successful revocation. Escalate immediately and contain access operationally if persistence is unavailable.
+- **Restoration.** Suspension preserves first activation. Revoke pending codes even for an already inactive account. Reinstatement requires explicit operator review, reconciliation of retained memberships and fresh grants where closed. Prevent silent restoration of emergency-suspended access or assignments. No previous session or token becomes valid again. Preserve the [visibility and retention rules](DATABASE.md#visibility-and-retention).
+
+## Authentication and authorization flow
+
+1. Accept bounded JSON with unexpected fields forbidden. Trim email, reject remaining whitespace, validate syntax and the 254-character limit, and use the same case-insensitive comparison as `uq_users_email_ci`. Do not reinterpret dots or aliases. Never trim passwords.
+2. Throttle before costly verification. Retrieve one credential through the auth-only function. Use equivalent dummy verification for unknown or unusable accounts. Return the same public failure for wrong, unknown, unactivated, suspended, deleted and malformed credentials. Avoid observable differences in response shape and throttling.
+3. Verify outside long-held locks. In a short transaction lock the user and recheck eligibility, login identifier and unchanged verifier. Reject stale verification after a competing reset or suspension. Upgrade obsolete Argon2id parameters on success. Commit session creation, eviction, guarded `last_login_at` and `updated_at` changes and required evidence before releasing the cookie. Rollback returns no success.
+4. On every protected request validate the cookie and account against PostgreSQL. Supply only the immutable UUID v4 through a request-local [IdentityProvider](../backend/app/business/actors.py). The synchronous `current_user_id()` returns the already validated principal. Never accept test principals from HTTP.
+5. Inside each [business transaction](../backend/app/business/sessions.py) keep `resolve_actor` and the [existing policies](../backend/app/business/policies.py). Check current user, live hotel, active membership, role shape, applicable live department, ownership and visible parents. Recheck after waits and on every retry. Keep [reports](../backend/app/business/reporting/__init__.py) in one read-only repeatable-read snapshot using `resolve_snapshot_actor`. Background evaluators and analysis retain their own authority.
+6. Return only the operation's permitted projection after commit. Replacement memberships inherit no former receipt, authorship or inbox rights. For approval **and rejection**, compare the submitting and acting memberships' immutable user IDs, including after a role change. A new browser session cannot bypass [independent review](BUSINESS_LOGIC.md#complaint-lifecycle).
+
+### Password and abuse controls
+
+Count Unicode code points after consistent NFC normalization. Preserve spaces, permit paste and password managers, never truncate and reject common, compromised and context-specific choices against a local blocklist. No mandatory character mixtures or routine expiration. Require replacement on compromise. Follow [NIST password guidance](https://pages.nist.gov/800-63-4/sp800-63b.html).
+
+Use a maintained Argon2id library with unique random salts, encoded parameters and bounded work off the async event loop. Benchmark a proposed starting point of 64 MiB, three iterations and parallelism one in supported containers. Cap concurrent hashes and bound input before hashing. See [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
+
+Bound attempts by normalized identifier and trusted client address, including unknown accounts. Protect login, current-password checks, code issuance and redemption. Proposed demo starting limits are five failures per identifier in 15 minutes with progressive 30-second to 15-minute cooldowns and 30 login requests per minute per address. Bound key count, retention and concurrency. Avoid permanent attacker-triggered lockouts. Single-process memory limits reset on restart and cannot coordinate workers. Require shared enforcement before scaling. Never trust arbitrary forwarded client headers.
+
+## Sessions and concurrency
+
+Generate independent 32-byte secrets with a cryptographically secure generator. Encode safely for transport. Store only a unique SHA-256 digest of each high-entropy secret. Keep session IDs distinct from bearer secrets. Never accept a digest or internal ID as a credential. Generate a fresh token on login and retire any presented valid session being replaced. Do not embed authorization facts.
+
+| Transition | Required behavior |
+| --- | --- |
+| Login | Serialize issuance on the global user row. Sample database wall time after locks. Exclude expired and revoked sessions. Insert the new session and revoke the oldest previous active sessions needed to keep five, ordered by creation time then UUID. Commit together. |
+| Validation | Deny if revoked, ineligible or database time is at or beyond either deadline. Initial idle deadline is creation plus 30 minutes. Absolute deadline is creation plus 8 hours and never moves. No dependency on cleanup. |
+| Activity | Only meaningful authorized interaction may extend idle time to the earlier of activity plus 30 minutes and absolute expiry. Guard against stale updates, clock regression, concurrent revocation and revival at expiry. Health probes, polling and passive identity restoration cannot keep a session alive. |
+| Logout | Revoke only the presented session and expire its cookie at the same scope. Repetition is harmless. Clear local state even on failure, but never report server revocation on a failed commit. |
+| Logout everywhere | Confirm the current password. Under the user lock revoke all prior active sessions. Concurrent logins serialize before or after this action. |
+| Password change or reset | Lock user first and recheck the original proof. Consume applicable token, write new verifier, cancel outstanding codes, revoke every session and append evidence in one transaction. A login verified against the old hash cannot commit afterward. |
+| Membership or role change | Use fresh database authority on the next operation. Discard stale views. Do not grant rights from cached choices, revoke another hotel's membership or require a global password reset. |
+
+For operations involving multiple record classes, preserve user-before-hotel order and [business row ordering](DATABASE.md#lock-order-and-active-references). Within a user serialize security mutations on the user row, then lock affected code and session rows in deterministic order. Discover candidate IDs before locking and recheck matches under lock. Never hold locks while waiting for human input or delivery. Retry only known aborted, safely repeatable transactions in fresh sessions. On uncertain commit require a fresh check before retrying.
+
+**Revocation boundary.** Requests authorized after a committed revocation must fail. For writes, revalidate the bound session and user in the business transaction after waits and before mutation, including retries. Use a narrow boolean validity function with a server-held session reference, never direct auth-table reads. Do not take user locks out of order or update activity from a read-only report. A report's authorization point is its pinned snapshot. Already authorized in-flight work can finish under its transaction rules. Revocation cannot recall returned data. Test both orderings explicitly.
+
+## Proposed v1.4 database
+
+**Parent** [v1.3 inventory](DATABASE.md#target-inventory), 19 tables, 241 columns and 13 native enums. The proposed successor adds three tables and one existing-table column. With the shapes below the target is **22 application tables, 270 columns and 13 native enums**, excluding Alembic metadata. No revision ID has been assigned. No change to existing primary keys, historical evidence, membership relationships or AI data.
+
+Use the [database conventions](DATABASE.md#column-dictionary) for UUID v4 primary keys, named constraints, UTC-aware PostgreSQL `timestamptz` values, post-lock database instants and guarded timestamps. All fields below are required unless marked nullable. Foreign keys use RESTRICT on deletion and NO ACTION on update. Never cascade security evidence. Constrain codes with named checks and explicit null handling. No runtime physical deletion.
+
+### users
+
+Append nullable `activated_at timestamptz` with no default. Check null or at least `created_at`. Allow first assignment only in a guarded activation or authorized provisioning operation. Never clear or rewrite it upon reset, suspension or restoration. Do not require an active row to have a timestamp in the database because legacy active rows must survive unchanged. Enforce login eligibility separately. Keep the existing mandatory `password_hash` and unique `lower(email)` index. See [legacy handling](#legacy-users).
+
+### auth_sessions
+
+| Columns | Types and rules |
+| --- | --- |
+| `id`, `user_id` | UUID primary key and immutable FK to `users.id` |
+| `token_digest` | Immutable unique `bytea` of exactly 32 bytes |
+| `created_at`, `last_seen_at`, `idle_expires_at`, `absolute_expires_at` | Finite instants. Creation ≤ last seen < idle deadline ≤ absolute deadline. Absolute deadline equals creation plus 8 hours. Idle deadline cannot exceed last seen plus 30 minutes. |
+| `revoked_at`, `revocation_reason` | Nullable instant and bounded code, present together. Revocation at or after creation. Set once for logout, logout-all, replacement, capacity, password change, reset, suspension, emergency or restore. |
+
+Use the unique digest index for lookup, a partial B-tree on `(user_id, created_at, id)` for unrevoked sessions and an index on `idle_expires_at` for bounded expiry scans. Check time at use. An unrevoked row may already be expired. A row check cannot enforce the five-session limit.
+
+### auth_tokens
+
+| Columns | Types and rules |
+| --- | --- |
+| `id`, `user_id` | UUID primary key and immutable FK to `users.id` |
+| `purpose`, `token_digest` | Constrained `ACTIVATION` or `PASSWORD_RESET` code and immutable unique 32-byte `bytea` digest |
+| `created_at`, `expires_at` | Finite instants with expiry strictly after creation |
+| `used_at`, `revoked_at` | Nullable finite instants at or after creation. Mutually exclusive, set once. Use must precede expiry. |
+
+Add a unique partial index on `(user_id, purpose)` where both terminal timestamps are null, plus an expiry index. Revoke any outstanding predecessor, even if expired, before issuing a replacement under the user lock. Proposed lifetimes are 24 hours for activation and 15 minutes for recovery. Deliver the raw code privately once after commit. On lost delivery issue a replacement. Never send it through URLs, logs or the hotel inbox.
+
+Bind redemption to the intended purpose and user. Recheck status, digest, expiry and unused state after locking. Require exactly one successful conditional update. Failure rolls back all related changes. A recovery token cannot activate an account. A suspended account cannot be re-enabled by a previously issued code. See [OWASP recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html).
+
+### auth_events
+
+| Columns | Types and rules |
+| --- | --- |
+| `id`, `occurred_at`, `request_id` | UUID primary key, finite event instant and non-secret server-generated UUID correlation ID |
+| `event_type`, `outcome`, `reason_code` | Bounded allowlisted codes. Outcome is success, denial or failure. Reason is nullable. No free-text payload. |
+| `subject_user_id`, `actor_user_id`, `operator_ref` | Nullable user UUID FKs and nullable non-secret operator reference. Distinguish affected identity from acting identity. Attribute privileged actions to the verified actor or operator. Allow unknown login subjects. |
+| `hotel_id`, `membership_id` | Nullable UUIDs. FK to `hotels.id` and composite FK to `hotel_memberships(hotel_id, id)`. Require a hotel whenever a membership is supplied. |
+
+Index `(subject_user_id, occurred_at DESC)` and `occurred_at` for investigation. Enforce event-specific actor and scope requirements. Include login outcomes, throttling, logout, revocation, code issuance and use, activation, password changes, suspension, membership changes, bootstrap and emergency recovery. Keep authentication events separate from complaint history. Commit required success evidence with the mutation. Persist denials through a separate bounded path after rollback. A failed audit write must never grant access or turn a rejection into success.
+
+Retain synthetic records until the dedicated disposable environment is retired. Do not retain raw credentials, token digests in event payloads, request bodies, guest text, raw IP or user-agent histories by default. Restrict evidence inspection to trusted operators. No production purge policy is implied.
+
+### Ownership and privileges
+
+| Principal | Proposed effective authority |
+| --- | --- |
+| Database administrator or verified schema owner | Provision independent logins, validate role attributes and manage schema access. Credentials confined to setup and recovery. |
+| `hotelscope_migrator` | Own migrated tables, indexes, functions and Alembic metadata. Run synchronous migrations only. Owning objects does not imply ownership of `public`. |
+| `hotelscope_app` | Preserve v1.3 grants including only `id, first_name, last_name, is_active, deleted_at` reads and `updated_at` update on users. No direct reads of activation, email, hash, sessions, tokens or audit. Only narrow execution for session validity and authorized local membership evidence as needed. |
+| `hotelscope_auth` | Separate restricted SQLAlchemy engine in FastAPI. Execute only approved credential and session operations. No direct user credential SELECT or UPDATE, account administration, business records, membership writes or audit browsing. |
+| Trusted operator login | Separate tool-only credentials, scoped execution for verified account creation, code issuance, suspension, bootstrap, recovery and evidence inspection. No arbitrary hash export, DDL or general business administration. Never mounted into the web runtime. |
+
+Use explicit function signatures and a caller allowlist. Proposed operations follow these boundaries.
+
+- **Credential lookup** returns at most one matching ID, verifier and necessary eligibility facts by normalized email or authenticated subject to the auth path only. No listing or arbitrary projection. The backend verifies plaintext locally. Never send plaintext passwords to SQL.
+- **Credential mutation** accepts encoded verifiers only through purpose-specific activation, successful rehash, password change and reset operations. Bind each to current state and appropriate proof. No unrestricted setter. The backend is trusted to verify passwords. A scoped database function cannot establish that a human supplied a valid password by itself.
+- **Session operations** validate the digest, bind the subject, issue, touch, evict or revoke with the checks above. The business validity check returns only a boolean for the server-bound pair and must work in a read-only snapshot. No cross-user session directory.
+- **Operator and audit operations** enforce permitted transitions and structured attribution. Local membership evidence must use the same transaction as the business mutation. Never approximate atomicity with two independent engine commits. Use one authorized transaction per unit, including global suspension and session revocation.
+
+Prefer invoker rights wherever sufficient. For necessary `SECURITY DEFINER` operations use a verified non-superuser owner, fixed trusted search path (`pg_catalog` first, `pg_temp` last), qualified objects, static SQL and validated parameters. Revoke default PUBLIC execution and grant only exact signatures in the creation transaction. Check overloads, effective rights, inherited privileges, default ACLs and owner drift. No runtime CREATE, TEMP, role inheritance, grant options, Alembic access, TRUNCATE or DELETE. See [PostgreSQL function security](https://www.postgresql.org/docs/17/sql-createfunction.html) and [privilege rules](https://www.postgresql.org/docs/17/ddl-priv.html).
+
+Separate engines limit accidental access. They share a FastAPI process, so full process compromise remains a risk. Restrict secrets to necessary services, hide SQL parameters and keep the independent health engine and [business role guard](../backend/app/business/sessions.py).
+
+## Migration and recovery
+
+The [initial revision](../backend/alembic/versions/a137d82f0c49_initial_schema.py) and [v1.3 revision](../backend/alembic/versions/b83c29e41f06_database_v13.py) remain unchanged. The latter checks the exact public schema ACL, role attributes, grants, owners, catalog and dependencies. Even an additional direct USAGE entry can fail that check. Preserve both historical online and offline guards, including on reinstallation.
+
+1. **Fresh database.** Use the existing [provisioner](../backend/provision.py) contract and only historical object and schema grants. Run the unmodified chain `base → a137d82f0c49 → b83c29e41f06` explicitly. Stop at v1.3 before the new privilege phase. Never pregrant schema access to future roles or install v1.4 objects in startup or parent migrations.
+2. **Populated v1.3.** Confirm database, owner, head, expected grants and [catalog compatibility](DATABASE.md#migration-and-compatibility). Pause all writers, drain connections, take a private backup and rehearse [restore into a separate database](../README.md#restore-a-backup). Preserve historical values and compare counts and IDs. Do not rerun the parent upgrade or stamp past drift.
+3. **Common preparation.** With writers excluded, a restricted setup step under administrator authority creates or validates independent auth and operator logins with distinct credentials. Grant only CONNECT at this stage. Check effective rights through PUBLIC too. Do not rotate existing secrets or change parent schema, table, function or default ACLs. Verify the actual schema owner, including `pg_database_owner` where applicable. Stop on unexpected rights.
+4. **Successor transaction.** As migrator verify the exact parent state again before changes, including historical definitions, ACLs and dependencies. Add the column, tables, constraints, indexes and restricted functions, revoke defaults and issue only object grants the owner can grant. Verify target definitions, legacy nulls, grants and preservation before committing the revision. No account seeds, inferred activations or credential conversions.
+5. **Schema-owner completion.** After the successor commits, the verified schema owner or authorized administrator grants required `public` USAGE to the new logins where needed, never CREATE. Check effective access even where PUBLIC already conveys USAGE. Record the precise sanctioned ACL delta. The migrator must not grant privileges it lacks. Keep this phase separate, repeatable and gated on the successor. Repeated provisioning must preserve the correct phase for the installed revision.
+6. **Release gate.** Independently check catalog, role denials, function ownership and execution, ORM metadata, Alembic current and check, preserved data and database login paths on disposable PostgreSQL 17. Verify legacy manager recovery before enabling users. No automatic migration on application startup.
+
+**Failure and reversal.** A failed successor transaction leaves v1.3 intact. Cluster logins and schema-owner actions have separate transaction boundaries. On a failed post-commit grant check, keep authentication and writers stopped, inspect actual revision and ACLs and repair that phase. Never assume automatic rollback of external grants. Prefer forward repair or approved restore for populated systems. In a verified restore invalidate all outstanding sessions and codes before service, reconcile later suspensions and password changes, and require recovery where freshness cannot be established.
+
+Only permit a guarded reverse on a verified compatible seed-only disposable database. Preflight all data, dependencies and ACLs before changes. Coordinate schema-owner removal of exactly the new grants and migrator reversal under writer exclusion. Recheck the original v1.3 ACLs, definitions and seeds before invoking any historical downgrade. Stop on unexpected drift or partial failure and reconcile the recorded phase. Do not drop shared cluster roles or discard populated security evidence.
+
+## HTTP contract
+
+Proposed Milestone 4 browser paths use the existing [Vite proxy](../frontend/vite.config.ts). It removes `/api` before forwarding to FastAPI. Require bounded, strict JSON objects for POST, including `{}` where no fields are needed. Send `Cache-Control: no-store` on authentication responses. No secrets in paths or query parameters.
+
+| Browser request | Required input and protection | Successful response |
+| --- | --- | --- |
+| POST `/api/auth/login` | `email` and `password`, pre-authentication origin and header protections | 200, fresh session cookie and the same limited identity representation as `me` |
+| GET `/api/auth/me` | Valid cookie, safe read without idle renewal | 200, own `user_id`, display name, eligible `hotels` and session-bound `csrf_token` |
+| POST `/api/auth/logout` | Empty object, origin and custom header, CSRF proof for a live session | 204, revoke current session and clear cookie. Already absent or invalid session also clears locally without disclosure. |
+| POST `/api/auth/logout-all` | Valid session, CSRF proof, `current_password` | 204, revoke all sessions and clear cookie |
+| POST `/api/auth/password/change` | Valid session, CSRF proof, `current_password` and `new_password` | 204, invalidate all sessions and codes, clear cookie and require login |
+| POST `/api/auth/activate` | `code` and `new_password`, pre-authentication protections | 204, consume activation grant and require login |
+| POST `/api/auth/password/reset` | `code` and `new_password`, pre-authentication protections | 204, consume reset grant, invalidate prior access and require login |
+
+Each hotel entry contains only its ID, display name, current role code and applicable department ID and name. An empty array is valid. These fields support navigation only. No raw session secret in JSON, credential metadata, audit history or unrelated memberships. The CSRF token is a separate proof and cannot authenticate a user. No separate CSRF endpoint is needed with this representation.
+
+Use 401 for missing or invalid authentication or failed password proof, 403 for CSRF or forbidden operations, 404 for concealed resources, 409 for authorized visible conflicts, 422 for sanitized invalid input including a generic invalid, expired or spent code, 429 for throttling and 503 for unavailable authentication storage. Give safe retry guidance. Never echo submitted values in validation errors. No fallback principal. On 401 clear protected state, and on a scope denial discard affected views and refresh choices. Do not replay failed mutations automatically.
+
+**Boundary.** Keep bootstrap, global administration and code issuance in trusted tooling. No public sign-up, email recovery request, refresh, role-switch or hotel-switch endpoint. Device listing and targeted remote logout are deferred. Milestone 5 owns business routes for memberships, catalogs, intake, complaints, approvals, discussion, inbox, analysis and reports. Reuse these authentication dependencies and enforce authorization independently on every route, including nested reads, exports and retries.
+
+### Browser security and privacy
+
+- Use a host-only HttpOnly, SameSite=Lax cookie with Path=/ and no Domain, Max-Age or Expires on issue. Production requires HTTPS, Secure and the `__Host-hotelscope_session` name. Clear at the same scope. An explicit loopback-only development profile may use `hotelscope_session` over HTTP without Secure. Never permit that exception on a shared network. See [cookie attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie).
+- Default CORS to no cross-origin access. Configure the exact public browser origin including port. Reject missing, null or unexpected Origin on mutations. Require JSON and a custom `X-HotelScope-Request` header on every POST, including login and code redemption. For authenticated changes also validate `X-CSRF-Token` bound to the current session. Return it only to same-origin callers, keep it in memory and rotate with the session. Reject simple form submissions. No credentialed wildcard or arbitrary origin reflection. Apply the same checks to future business writes. See [OWASP CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
+- HttpOnly does not stop scripts from acting as a user. Render guest, staff and AI text as untrusted data, avoid raw HTML and enforce a restrictive production Content Security Policy. No authentication secrets in web storage, analytics, model inputs, logs, request tracing or error details. Clear cached views on logout, identity change and hotel switch.
+- Treat shared workstations, stolen cookies, enumeration, token replay, stale authority, cross-hotel disclosure and operator misuse as explicit threats. Test denials as well as successful flows. Before real deployment review MFA, HTTPS and proxy trust, distributed throttling, operator verification, secrets, incident response, backups, monitoring and capacity. Require approved retention, erasure and backup handling under [D-69](BUSINESS_LOGIC.md#decision-register) and AUTH-D16.
+
+## Delivery and acceptance
+
+These are future gates. A slice is complete only with its own passing checks and retained earlier regressions. The [3.9D demonstration](DEMO.md) uses synthetic identities and does not exercise these gates.
+
+| Slice | Depends on | Measurable exit criteria |
+| --- | --- | --- |
+| 4.2 Persistence and privileges | Approved 4.1 design | Fresh and populated paths converge to the same catalog. Verify counts, checks, indexes, ACLs and functions independently. Legacy rows unchanged with null activation. Inject failure, retry, refuse populated downgrade and round-trip seed-only. |
+| 4.3 Credentials | 4.2 | Verify normalized lookup, lengths 14/15/128/129, Unicode, blocklist, malformed verifier failure, rehash and equivalent denial responses. Measure bounded hash concurrency on supported container architectures. |
+| 4.4 Sessions | 4.2–4.3 | Validate restart persistence, exact idle and absolute boundaries, five-session cap under concurrent issuance, one-device and all-device logout, stale verification denial and revocation races. |
+| 4.5 FastAPI integration | 4.4 | Exercise login, me, logout, logout-all and change through HTTP. Assert cookies, origins, CSRF, throttle and redaction. Use the authenticated adapter against existing scoped services without publishing business routes. |
+| 4.6 Lifecycle | 4.2–4.5 | Test bootstrap, privacy-preserving enrollment, activation and reset HTTP contracts, suspension, replacement, two concurrent final-manager removals and emergency recovery with inconsistent evidence. Exactly one competing redemption wins. |
+| 4.7 React integration | 4.5–4.6 | Verify login, refresh, zero/one/multiple hotels, code redemption, password change, both logout paths, expiration and cache isolation across two browser profiles. |
+| 4.8 Security verification | 4.2–4.7 | Run all permanent regressions on isolated storage, including blocked transactions, injected commit and audit failures, restored credentials, forged inputs and negative privilege probes. Record remaining external API gaps. |
+| 4.9 Demonstration and handoff | 4.8 | Repeat setup twice without duplicates or password resets. Verify four roles, one shared user across two hotels, independent review, emergency revocation and session persistence. Document reproducible Windows and macOS runs and actual evidence separately from planned tests. |
+
+### Permanent regressions
+
+Retain the [existing backend, migration and frontend inventory](ACCEPTANCE_TESTS.md#inventory-and-future-work) and [isolated test protections](INTEGRITY_TESTS.md#execution-and-isolation). Keep historical migration projects pinned to their intended revisions. Add successor-specific tests alongside them. Keep all groups below as release requirements after their owning slice.
+
+| Group | Required evidence |
+| --- | --- |
+| AUTH-R01 Database | Fresh, populated, drift, offline SQL, fail/retry and both downgrade cases. Compare every legacy ID, timestamp, hash and reservation without logging secrets. Test missing PUBLIC schema USAGE, excess grants, function defaults, unsafe owners and wrong provisioning order. Deny credential access via SQL, ORM, relationships and business functions. |
+| AUTH-R02 Authentication | Unknown, suspended, deleted, unactivated and legacy identities fail uniformly. Test rate limits, oversized input, password policy, rehash, log redaction, database outage, no cookie on failed commit and no accidental activation from reset. |
+| AUTH-R03 Concurrency | Use independent committed connections, controlled clocks and observed waits. Race login against reset and suspension, touch against logout, competing sixth logins, two redemptions, replacement against revocation and manager removal against enrollment. Include expiry equality, rollback and stale retries. |
+| AUTH-R04 Authorization | Preserve S1, S2, S5 and V13-07 boundaries where implemented, V13-10/11 independence and freeze behavior, journeys H and I, snapshot reports, scoped receipts and inbox isolation. Test forged actor fields, disabled departments, zero memberships, planned last-manager denial and emergency removal without fallback. Keep wider HTTP coverage pending Milestone 5. |
+| AUTH-R05 Browser and recovery | Exercise the actual proxy, cookie scope, CSRF including login, CORS denial, cache clearing, restart, lost-response behavior and post-restore invalidation. Verify no secret in JSON errors, storage, logs or URLs. |
+
+### Synthetic demonstration
+
+Use a dedicated, explicitly marked disposable Compose project and volume separate from development and integrity projects. Verify server, database, project marker, role and revision before writes. Refuse an unmarked destination. Provide an opt-in container command usable in PowerShell and macOS shells without host Python or Node. Never seed accounts on startup or in migrations.
+
+Reuse [synthetic hotel configuration](../backend/app/business/demo.py). Provision distinct `example.invalid` accounts for the hotel manager, Front Office receptionist and a department manager and staff member in each of Housekeeping and Maintenance. Add a second hotel for the shared-user regression. Record actual synthetic activation at direct setup. Accept fresh passwords privately through hidden prompts, hash in the container and never publish defaults, pass secrets on command lines or print them. Reruns preserve IDs, credentials, suspensions and retirements. No real guests, production secrets, email or live model dependency.
+
+## Checks before implementation
+
+The approved choices settle the account and session model. The following engineering risks remain open for verification. They do not authorize any change to historical contracts.
+
+- **Privilege staging.** The existing provisioner knows two logins. Prove both schema-owner paths and recovery from a partially completed grant phase before allowing a successor rollout. Review the exact function signatures, owners and negative grant matrix in 4.2.
+- **Legacy access.** The existing resolver checks activity without activation. Keep historical injected identities isolated from HTTP. Count only usable managers for planned removals, check retained memberships before activation and rehearse recovery for a hotel with no eligible manager.
+- **Revocation races.** The current UUID-only provider cannot attest session freshness after a wait. Verify a separate server-bound validity check with existing lock order, audit atomicity and snapshot semantics before exposing protected writes. Never use independent commits for one required security change.
+- **Operational trust.** Finalize operator identity verification, private code delivery, rate-limit capacity and environment guard tests before onboarding. Production deployment remains unapproved.
