@@ -119,14 +119,14 @@ class _Match:
     replacement: SecretStr | None = field(default=None, repr=False)
 
 
-def _verify(value: str, encoded: str, dummy: str) -> _Match | None:
+def _verify(value: str, encoded: str, dummy: str, upgrade: bool) -> _Match | None:
     valid = _supported(encoded)
     try:
         if not _HASHER.verify(encoded if valid else dummy, value) or not valid:
             return None
     except (InvalidHashError, VerificationError):
         return None
-    if _HASHER.check_needs_rehash(encoded):
+    if upgrade and _HASHER.check_needs_rehash(encoded):
         return _Match(_hash(value))
     return _Match()
 
@@ -135,10 +135,12 @@ async def _dummy_verifier() -> SecretStr:
     return await _work(_hash, secrets.token_urlsafe(32))
 
 
-async def _verify_password(password: str, verifier: SecretStr | None, dummy: SecretStr) -> _Match | None:
+async def _verify_password(
+    password: str, verifier: SecretStr | None, dummy: SecretStr, *, upgrade: bool = True,
+) -> _Match | None:
     value = _normalize(password)
     if value is None:
         return None
     return await _work(
-        _verify, value, verifier.get_secret_value() if verifier else "", dummy.get_secret_value(),
+        _verify, value, verifier.get_secret_value() if verifier else "", dummy.get_secret_value(), upgrade,
     )

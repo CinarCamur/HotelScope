@@ -4,7 +4,9 @@ HotelScope includes a React connection status page, FastAPI health endpoint, Pos
 
 **Milestone 4.3 adds [internal credential verification](docs/AUTHENTICATION.md#internal-credential-service).** Rebuild the backend image for the pinned Argon2id dependencies. Verification requires released v1.4 and the existing auth secret. Health checks do not invoke it or upgrade a database. See [upgrade to v1.4](#upgrade-to-v14) for the two new provisioning secrets, staged grants and unfiltered Alembic check. No staff sign-in or [authentication endpoints](docs/AUTHENTICATION.md#http-contract) are available yet.
 
-**Milestone 4.4A adds [persistent session database functions](docs/AUTHENTICATION.md#session-database-interface).** The new head keeps the v1.4 tables and ORM intact. Rebuild provision and migrate before a planned upgrade. Pulling this change requires no immediate database change. The Python session service and browser login remain planned.
+**Milestone 4.4A adds [persistent session database functions](docs/AUTHENTICATION.md#session-database-interface).** The new head keeps the v1.4 tables and ORM intact. Rebuild provision and migrate before a planned upgrade. Pulling this change requires no immediate database change.
+
+**Milestone 4.4B adds [internal session services](docs/AUTHENTICATION.md#internal-session-service).** Use the [disposable tests](docs/INTEGRITY_TESTS.md#session-checks) to exercise them against released `d8b74f213ea6`. There are no new dependencies, settings or migrations. Leave development at its installed revision. FastAPI and the browser do not call these services yet.
 
 ## Prerequisites
 

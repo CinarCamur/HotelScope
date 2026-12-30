@@ -1,8 +1,8 @@
 # HotelScope authentication and identity
 
-**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity · Milestone 4.3 credentials · Milestone 4.4A session functions**
+**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity · Milestone 4.3 credentials · Milestone 4.4A session functions · Milestone 4.4B session services**
 
-This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migration, restricted database primitives, ORM mappings and internal password services are implemented. The remaining application behavior, HTTP contracts and service tests describe future work. Examples of tuning values and operational procedures remain subject to verification.
+This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migrations, restricted database primitives, ORM mappings, internal password and session services and their regression tests are implemented. Protected business integration, HTTP contracts and browser workflows remain planned. Examples of tuning values and operational procedures remain subject to verification.
 
 | Boundary | Status |
 | --- | --- |
@@ -10,7 +10,8 @@ This is the authoritative record for authentication. The [project scope](../PROJ
 | Milestone 4.2A | [Database v1.4](DATABASE.md#v14-database-infrastructure) and [staged provisioning](../README.md#upgrade-to-v14). |
 | Milestone 4.2B | [SQLAlchemy mappings](../backend/app/models/authentication.py) and [isolated persistence checks](INTEGRITY_TESTS.md#authentication-migration-tests). |
 | Milestone 4.3 | [Internal credential service](#internal-credential-service) and [regression tests](INTEGRITY_TESTS.md#credential-checks). Browser sign-in and operator workflows remain planned. |
-| Milestone 4.4A | [Session database interface](#session-database-interface) and [PG17 regressions](INTEGRITY_TESTS.md#session-checks). Python session orchestration remains future work. |
+| Milestone 4.4A | [Session database interface](#session-database-interface) and [PG17 regressions](INTEGRITY_TESTS.md#session-checks). |
+| Milestone 4.4B | [Internal session service](#internal-session-service) and [offline and isolated regressions](INTEGRITY_TESTS.md#session-checks). Business rechecks and browser authentication remain planned. |
 | Milestone 5 | General business REST APIs, including hotel membership administration and external enforcement of the [permission matrix](PERMISSIONS.md) |
 
 **Reading guide**
@@ -18,7 +19,7 @@ This is the authoritative record for authentication. The [project scope](../PROJ
 - [Decisions](#decision-register) · [Accounts and memberships](#identity-and-membership-lifecycle) · [Legacy users](#legacy-users)
 - [Authentication flow](#authentication-and-authorization-flow) · [Sessions](#sessions-and-concurrency) · [HTTP contract](#http-contract)
 - [Database](#v14-database) · [Privileges](#ownership-and-privileges) · [Migration and recovery](#migration-and-recovery)
-- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#remaining-checks-after-44a)
+- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#remaining-checks-after-44b)
 
 ## High-level design
 
@@ -139,7 +140,7 @@ These measurements support the demo starting point on this host. Native Apple Si
 3. Verify and prepare any same-password upgrade off the event loop with no connection held. A fresh transaction rechecks email, UUID, eligibility and verifier. For upgrades, `auth_rehash` first locks and compares the original value and writes REHASH evidence with a fresh request UUID. A subsequent lookup in that transaction must see the same account and replacement. A concurrent rename therefore rolls back both writes. Competing upgrades have one winner. No automatic replay after stale proof or uncertain commit.
 4. Release only a frozen UUID result after commit. SQL parameters and debug rows are suppressed. Encodings use redacted secret wrappers internally. Database and worker failures surface as a sanitized availability error. Do not enable local-variable capture, SQL result tracing or credential payload logging. No per-account verifier cache, password in SQL, session issuance, login timestamp, business principal or hotel access is involved.
 
-**Limit of proof.** A check without rehash observes committed state at the second lookup. It cannot lock the user through the current read-only function. Even a committed upgrade cannot guarantee future eligibility. Never use the returned UUID alone to issue a session. Use the [4.4A transaction contract](#session-database-interface) for future issuance. Separate denial recording, request throttling, HTTP protections and operator workflows remain planned.
+**Limit of proof.** A check without rehash observes committed state at the second lookup. It cannot lock the user through the current read-only function. Even a committed upgrade cannot guarantee future eligibility. Never use the returned UUID alone to issue a session. The [session service](#internal-session-service) retains the original evidence privately through issuance. Separate denial recording, request throttling, HTTP protections and operator workflows remain planned.
 
 ## Sessions and concurrency
 
@@ -182,6 +183,28 @@ For operations involving multiple record classes, preserve user-before-hotel ord
 4. Discovery by immutable digest precedes locks. Lock all involved users in UUID order, including a previous browser identity, then affected unrevoked sessions by user and session UUID. Recheck under locks and sample database wall time after waits. Reject clock regression before last activity. Expiry equality fails. Replace a valid presented session before counting earlier devices. Keep the newest four other active rows plus the new one. No cleanup job, membership grant, remember-me mode or client clock participates. Passive lookup and business validation take no row locks. Call touch only for meaningful authorized interaction, outside business locks.
 5. Future trusted password-change, reset and suspension operations must lock the user before applicable hotel, code and ordered session locks, revalidate proof and invoke `auth_end_sessions` with PASSWORD_CHANGE, PASSWORD_RESET, SUSPENSION or EMERGENCY in the same transaction as the account mutation, code cancellation and required attributed event. The helper uses at least the last activity instant for revocation. No runtime role has a password replacement or suspension setter. Privileged manual SQL bypasses this protocol. A verifier update alone does not revoke a session.
 
+### Internal session service
+
+Milestone 4.4B implements [SessionService](../backend/app/authentication/sessions.py) for trusted backend callers. Open `session_service()` once per application lifespan as an async context manager. If a [credential service](#internal-credential-service) is already open, construct `SessionService(credentials)` within its lifetime to share the restricted pool and dummy verifier. Each operation owns its transactions and uses a fresh AsyncSession per transaction. No FastAPI dependency, route, cookie or browser login is installed.
+
+| Async call | Result and caller responsibility |
+| --- | --- |
+| `login(email=..., password=..., previous_secret=None)` | Returns a committed issuance with a request-local `identity`. Pass the previous bearer when present, even across account switches. A malformed value fails closed. A well-formed expired or unknown value replaces nothing. |
+| `lookup(secret)` | Returns the session identity or `None`. This passive check never renews a deadline. |
+| `touch(secret)` | Returns true for a live renewal. Invoke separately after meaningful authorized interaction, outside business locks. Never call for polling, health checks or passive restoration. |
+| `logout(secret)` | Returns no status distinguishing a revocation from an absent, malformed, unknown, expired or already revoked session. Propagate operational failures. The future adapter must clear local state in either case. |
+| `logout_all(secret, current_password=...)` | Reads the live session-bound verifier, releases the connection and checks the current password without preparing a cost upgrade. A new transaction revalidates the same digest, subject and exact encoding. Success revokes every unrevoked row for that user. A login serialized afterward survives. |
+
+**Login transaction.** The service closes the `auth_lookup` transaction before bounded Argon2id verification and any replacement hashing. It carries the trimmed address, immutable subject and original verified encoding in a private proof. In a fresh READ COMMITTED transaction, `auth_session_issue` runs first so PostgreSQL can lock both users in order and revalidate that proof. Only after successful issuance can `auth_rehash` run with the same original encoding, subject and request UUID. A failed recheck, mandatory event or upgrade rolls back issuance, replacement, eviction and timestamps together. Standalone credential verification retains its separate confirmation path.
+
+**Transport boundary.** Each login draws 32 bytes with `secrets.token_bytes` and encodes them as exactly 43 unpadded base64url characters. Reject any other type, length, alphabet or noncanonical final bits before database use. Only the SHA-256 digest of the decoded bytes identifies the bearer in SQL. The committed result holds a redacted value for one call to `take_secret_for_transport()` by the future adapter. Do not serialize the result, send the secret in JSON or retain it for retries. Python does not guarantee deterministic memory erasure.
+
+**Failure boundary.** Invalid login and logout-all proofs raise `InvalidCredentials`. Operational failures raise `CredentialsUnavailable` without native exception details. Cancellation propagates. No authentication mutation is automatically retried, including through the business retry helper. Lost commit acknowledgement may leave a committed session, replacement, eviction or logout. Issue no cookie, discard any unreleased secret and require fresh proof. A committed session without a delivered secret still counts toward capacity until revoked or expired.
+
+**Business integration remains pending.** The frozen identity satisfies [IdentityProvider](../backend/app/business/actors.py) and privately binds the session reference to the authenticated user. Its synchronous method returns only the global UUID. No membership is required to authenticate. Before exposing business requests, validate the server-held pair with `auth_session_valid` on the **business transaction's own connection** and resolve the current actor and resource scope there. Repeat after lock waits before mutation and in every fresh [retry](../backend/app/business/sessions.py). Keep report authorization within the pinned read-only snapshot. Never substitute a cached UUID, a separate auth transaction or an activity update for these checks.
+
+Milestone 4.5 must implement the [HTTP contract](#http-contract), including request limits, throttling, origin and CSRF checks, cookie controls, safe error mapping and cache protection. Bounded denial evidence, lifecycle workflows and production review remain outstanding.
+
 ## v1.4 database
 
 **Parent** [v1.3 inventory](DATABASE.md#target-inventory), 19 tables, 241 columns and 13 native enums. The successor adds three tables and one existing-table column. The installed target is **22 application tables, 270 columns and 13 native enums**, excluding Alembic metadata. [Revision c47f1a9e62bd](../backend/alembic/versions/c47f1a9e62bd_authentication.py) installs these objects. No change to existing primary keys, historical evidence, membership relationships or AI data.
@@ -190,7 +213,7 @@ Use the [database conventions](DATABASE.md#column-dictionary) for UUID v4 primar
 
 **Enforcement in 4.2A.** PostgreSQL checks row shapes, finite instants, digest sizes and uniqueness, scoped references and outstanding-token uniqueness. Session revocation cannot precede last activity. Triggers preserve first activation, immutable session and token fields, forward activity within the previous idle window, terminal states and append-only security events. Runtime roles have no direct writes to these tables. `operator_ref` is a non-secret UUID. See the migration for exact event, outcome, reason and attribution checks.
 
-The database cannot establish randomness, hashing provenance, human authority or event truth. The [session successor](#session-database-interface) implements the session mutations, wall-time rules, cap and success evidence. Secure generation, password verification, single-use redemption, lifecycle orchestration and business integration still require trusted callers. The full session flows above and HTTP contracts below remain future requirements.
+The database cannot establish randomness, hashing provenance, human authority or event truth. The [session successor](#session-database-interface) implements the session mutations, wall-time rules, cap and success evidence. The [internal service](#internal-session-service) implements secure generation, verification and session orchestration. Single-use code redemption, business integration and HTTP handling remain planned.
 
 ### users
 
@@ -361,7 +384,7 @@ Use a dedicated, explicitly marked disposable Compose project and volume separat
 
 Reuse [synthetic hotel configuration](../backend/app/business/demo.py). Provision distinct `example.invalid` accounts for the hotel manager, Front Office receptionist and a department manager and staff member in each of Housekeeping and Maintenance. Add a second hotel for the shared-user regression. Record actual synthetic activation at direct setup. Accept fresh passwords privately through hidden prompts, hash in the container and never publish defaults, pass secrets on command lines or print them. Reruns preserve IDs, credentials, suspensions and retirements. No real guests, production secrets, email or live model dependency.
 
-## Remaining checks after 4.4A
+## Remaining checks after 4.4B
 
 The approved choices settle the account and session model. The following engineering risks remain open for verification. They do not authorize any change to historical contracts.
 

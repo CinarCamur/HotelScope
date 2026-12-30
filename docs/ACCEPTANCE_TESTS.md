@@ -4,7 +4,9 @@ Milestones 4.2A and 4.2B add [separate v1.4 database and ORM checks](INTEGRITY_T
 
 Milestone 4.2C.1 adds [recovery and credential regressions](INTEGRITY_TESTS.md#authentication-migration-tests). On Windows with Linux x86-64 PostgreSQL 17.12, separate custom dumps of a populated v1.3 database and a released v1.4 database passed restoration, guarded provisioning and head checks. The latter preserved terminal records and invalidated outstanding proofs. Four new test methods brought the 4.2C.1 inventory to 389 including frontend health checks. The historical 3.9D counts below remain unchanged. Native macOS and ARM64 execution remain unverified.
 
-Milestone 4.4A adds 18 [session database checks](INTEGRITY_TESTS.md#session-checks), four migration checks and two additional archive cases. The [inventory](INTEGRITY_TESTS.md#authentication-migration-tests) now totals **434 distinct tests** including frontend health. This evidence covers database operations. Python session management, HTTP authentication and browser workflows remain planned.
+Milestone 4.4A adds 18 [session database checks](INTEGRITY_TESTS.md#session-checks), four migration checks and two additional archive cases. The 4.4A inventory totaled 434 distinct tests including frontend health.
+
+Milestone 4.4B adds 25 [session service checks](INTEGRITY_TESTS.md#session-checks), bringing the [inventory](INTEGRITY_TESTS.md#authentication-migration-tests) to **459 distinct tests**. These exercise the internal Python boundary on synthetic inputs. Protected business requests, HTTP authentication and browser workflows remain planned.
 
 Milestone 4.3 adds 21 [credential checks](INTEGRITY_TESTS.md#credential-checks) for **410 distinct tests** including frontend health. Global proof confers no hotel access. Browser authentication remains outside this evidence.
 

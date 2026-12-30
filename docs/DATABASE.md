@@ -4,6 +4,8 @@
 
 Milestone 4.4A adds [revision d8b74f213ea6](../backend/alembic/versions/d8b74f213ea6_session_functions.py) above `c47f1a9e62bd`. The existing boolean cannot resolve a digest or write a session under the restricted roles. See the [function inventory and evidence contract](AUTHENTICATION.md#session-database-interface). The successor adds six auth-only definer functions and three private invoker helpers. There are now 14 functions including the original trigger function. All table, column, index, trigger, constraint, enum and ORM definitions below are unchanged.
 
+Milestone 4.4B uses this released revision for [internal sessions](AUTHENTICATION.md#internal-session-service). It adds no database objects or permissions. Authentication transactions use the existing restricted pool. Business session revalidation remains an integration requirement.
+
 The [upgrade procedure](../README.md#upgrade-to-v14) preserves the parent release phase. The new verifier uses an independent copy of the historical guard with the expanded routine allowlist and three complete catalog hashes for the same [archive representations](#logical-archive-equivalence). Both revisions retain their own release and recovery checks. Only a detached seed-only disposable database may downgrade. The reverse drops just the nine new functions with RESTRICT and rechecks the staged parent.
 
 ## v1.4 database infrastructure

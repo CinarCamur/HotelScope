@@ -1,1 +1,1 @@
-"""Internal global credential checks. No session or hotel authority."""
+"""Internal credentials and persistent global sessions. No hotel authority."""

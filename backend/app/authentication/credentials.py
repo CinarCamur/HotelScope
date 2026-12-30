@@ -1,10 +1,12 @@
-"""Point-in-time password proof only. Never use this result as a session."""
+"""Shared password proof. Public verification returns only a point-in-time UUID."""
 
 import logging
 import os
 import re
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import wraps
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr
@@ -30,6 +32,47 @@ class _Account:
     verifier: SecretStr = field(repr=False)
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _LoginProof:
+    address: str
+    account: _Account
+    replacement: SecretStr | None
+
+    async def rehash(self, session: AsyncSession, request: UUID) -> _Account:
+        if self.replacement is None:
+            return self.account
+        changed = await session.scalar(text("""
+            SELECT public.auth_rehash(:subject, :expected, :replacement, :request)
+        """), {
+            "subject": self.account.user_id,
+            "expected": self.account.verifier.get_secret_value(),
+            "replacement": self.replacement.get_secret_value(),
+            "request": request,
+        })
+        if changed is not True:
+            raise InvalidCredentials()
+        return _Account(self.account.user_id, self.replacement)
+
+
+def _credential_errors[**P, T](operation: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
+    """Translate outside the exception handler to discard native exception context."""
+    @wraps(operation)
+    async def protected(*args: P.args, **kwargs: P.kwargs) -> T:
+        # Bind the original signature before handling operational failures.
+        attempt = operation(*args, **kwargs)
+        del args, kwargs
+        try:
+            return await attempt
+        except InvalidCredentials:
+            failure = InvalidCredentials()
+        except Exception:
+            failure = CredentialsUnavailable()
+        del attempt
+        raise failure
+
+    return protected
+
+
 def normalize_email(email: str) -> str:
     """Trim only. Leave case comparison to PostgreSQL lower() on both operands."""
     if type(email) is not str or len(email) > 1024:
@@ -52,14 +95,17 @@ def normalize_email(email: str) -> str:
     return email
 
 
-async def _lookup(session: AsyncSession, email: str) -> _Account | None:
-    row = (await session.execute(text("""
-        SELECT user_id, CASE WHEN octet_length(verifier) <= 128 THEN verifier END
-        FROM public.auth_lookup(CAST(:email AS text))
-    """), {"email": email})).one_or_none()
+def _account(row) -> _Account | None:
     if row is None or row[0].version != 4 or not row[1]:
         return None
     return _Account(row[0], SecretStr(row[1]))
+
+
+async def _lookup(session: AsyncSession, email: str) -> _Account | None:
+    return _account((await session.execute(text("""
+        SELECT user_id, CASE WHEN octet_length(verifier) <= 128 THEN verifier END
+        FROM public.auth_lookup(CAST(:email AS text))
+    """), {"email": email})).one_or_none())
 
 
 class CredentialService:
@@ -67,42 +113,28 @@ class CredentialService:
         self._sessions = sessions
         self._dummy = dummy
 
-    async def verify(self, *, email: str, password: str) -> VerifiedCredential:
+    async def _prove(self, email: str, password: str) -> _LoginProof:
         address = normalize_email(email)
-        try:
-            async with self._sessions.begin() as session:
-                account = await _lookup(session, address)
+        async with self._sessions.begin() as session:
+            account = await _lookup(session, address)
 
-            # No connection or lock held during either expensive operation.
-            match = await _verify_password(password, account.verifier if account else None, self._dummy)
-            if not account or not match:
+        # No connection or lock held during either expensive operation.
+        match = await _verify_password(password, account.verifier if account else None, self._dummy)
+        if not account or not match:
+            raise InvalidCredentials()
+        return _LoginProof(address, account, match.replacement)
+
+    @_credential_errors
+    async def verify(self, *, email: str, password: str) -> VerifiedCredential:
+        proof = await self._prove(email, password)
+
+        async with self._sessions.begin() as session:
+            expected = await proof.rehash(session, uuid4())
+            # A successful rehash holds the user lock. Recheck the login
+            # identifier too, rolling back both write and event on mismatch.
+            if await _lookup(session, proof.address) != expected:
                 raise InvalidCredentials()
-
-            async with self._sessions.begin() as session:
-                expected = account
-                if match.replacement is not None:
-                    changed = await session.scalar(text("""
-                        SELECT public.auth_rehash(:subject, :expected, :replacement, :request)
-                    """), {
-                        "subject": account.user_id,
-                        "expected": account.verifier.get_secret_value(),
-                        "replacement": match.replacement.get_secret_value(),
-                        "request": uuid4(),
-                    })
-                    if changed is not True:
-                        raise InvalidCredentials()
-                    expected = _Account(account.user_id, match.replacement)
-
-                # A successful rehash holds the user lock. Recheck the login
-                # identifier too, rolling back both write and event on mismatch.
-                if await _lookup(session, address) != expected:
-                    raise InvalidCredentials()
-            return VerifiedCredential(account.user_id)
-        except (InvalidCredentials, CredentialsUnavailable):
-            raise
-        except Exception:
-            pass
-        raise CredentialsUnavailable()
+        return VerifiedCredential(expected.user_id)
 
 
 def _engine():
