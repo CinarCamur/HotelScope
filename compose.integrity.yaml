@@ -89,6 +89,7 @@ services:
       <<: *db
       POSTGRES_USER: hotelscope_app
       POSTGRES_PASSWORD: ${INTEGRITY_APP_PASSWORD}
+      AUTH_PASSWORD: ${INTEGRITY_AUTH_PASSWORD:-}
       MIGRATION_PASSWORD: ${INTEGRITY_MIGRATION_PASSWORD}
       INTEGRITY_ID: ${INTEGRITY_ID}
     command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]

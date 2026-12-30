@@ -2,7 +2,7 @@
 
 ## v1.4 database infrastructure
 
-Milestone 4.2A adds [revision c47f1a9e62bd](../backend/alembic/versions/c47f1a9e62bd_authentication.py) after v1.3. Check each installation separately. The [authentication contract](AUTHENTICATION.md#v14-database) owns the column dictionary and security requirements. See [setup and recovery](../README.md#upgrade-to-v14). Milestone 4.2B maps the full v1.4 schema. Business authorization still uses the existing restricted projection.
+Milestone 4.2A adds [revision c47f1a9e62bd](../backend/alembic/versions/c47f1a9e62bd_authentication.py) after v1.3. Check each installation separately. The [authentication contract](AUTHENTICATION.md#v14-database) owns the column dictionary and security requirements. See [setup and recovery](../README.md#upgrade-to-v14). Milestone 4.2B maps the full v1.4 schema. The [4.3 credential service](AUTHENTICATION.md#internal-credential-service) uses only the released `auth_lookup` and `auth_rehash` functions as `hotelscope_auth`. No schema or privilege change is needed. Business authorization still uses the existing restricted projection.
 
 | Application inventory | v1.3 | v1.4 |
 | --- | ---: | ---: |

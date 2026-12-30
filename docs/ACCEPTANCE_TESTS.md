@@ -2,7 +2,9 @@
 
 Milestones 4.2A and 4.2B add [separate v1.4 database and ORM checks](INTEGRITY_TESTS.md#authentication-migration-tests). The remaining [Milestone 4 acceptance plan](AUTHENTICATION.md#delivery-and-acceptance) is prospective. This historical evidence covers injected identities. It does not certify browser authentication, v1.4 or external business routes.
 
-Milestone 4.2C.1 adds [recovery and credential regressions](INTEGRITY_TESTS.md#authentication-migration-tests). On Windows with Linux x86-64 PostgreSQL 17.12, separate custom dumps of a populated v1.3 database and a released v1.4 database passed restoration, guarded provisioning and head checks. The latter preserved terminal records and invalidated outstanding proofs. Four new test methods bring the current inventory to 389 including frontend health checks. The historical 3.9D counts below remain unchanged. macOS and ARM64 execution remain unverified.
+Milestone 4.2C.1 adds [recovery and credential regressions](INTEGRITY_TESTS.md#authentication-migration-tests). On Windows with Linux x86-64 PostgreSQL 17.12, separate custom dumps of a populated v1.3 database and a released v1.4 database passed restoration, guarded provisioning and head checks. The latter preserved terminal records and invalidated outstanding proofs. Four new test methods brought the 4.2C.1 inventory to 389 including frontend health checks. The historical 3.9D counts below remain unchanged. Native macOS and ARM64 execution remain unverified.
+
+Milestone 4.3 adds 21 [credential checks](INTEGRITY_TESTS.md#credential-checks) for **410 distinct tests** including frontend health. Global proof confers no hotel access. Browser authentication remains outside this evidence.
 
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the

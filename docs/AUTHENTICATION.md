@@ -1,14 +1,15 @@
 # HotelScope authentication and identity
 
-**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity**
+**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity · Milestone 4.3 credentials**
 
-This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migration, restricted database primitives and ORM mappings are implemented. The remaining application behavior, HTTP contracts and service tests describe future work. Examples of tuning values and operational procedures remain subject to verification.
+This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migration, restricted database primitives, ORM mappings and internal password services are implemented. The remaining application behavior, HTTP contracts and service tests describe future work. Examples of tuning values and operational procedures remain subject to verification.
 
 | Boundary | Status |
 | --- | --- |
 | Milestone 3 | [v1.3](DATABASE.md#v13-contract) at `b83c29e41f06`, restricted SQLAlchemy services, trusted synthetic principals, [internal acceptance evidence](ACCEPTANCE_TESTS.md), FastAPI health probe and React connection status |
 | Milestone 4.2A | [Database v1.4](DATABASE.md#v14-database-infrastructure) and [staged provisioning](../README.md#upgrade-to-v14). |
-| Milestone 4.2B | [SQLAlchemy mappings](../backend/app/models/authentication.py) and [isolated persistence checks](INTEGRITY_TESTS.md#authentication-migration-tests). No working credentials, user-facing authentication or global operator workflows yet. |
+| Milestone 4.2B | [SQLAlchemy mappings](../backend/app/models/authentication.py) and [isolated persistence checks](INTEGRITY_TESTS.md#authentication-migration-tests). |
+| Milestone 4.3 | [Internal credential service](#internal-credential-service) and [regression tests](INTEGRITY_TESTS.md#credential-checks). Browser sign-in and operator workflows remain planned. |
 | Milestone 5 | General business REST APIs, including hotel membership administration and external enforcement of the [permission matrix](PERMISSIONS.md) |
 
 **Reading guide**
@@ -16,7 +17,7 @@ This is the authoritative record for authentication. The [project scope](../PROJ
 - [Decisions](#decision-register) · [Accounts and memberships](#identity-and-membership-lifecycle) · [Legacy users](#legacy-users)
 - [Authentication flow](#authentication-and-authorization-flow) · [Sessions](#sessions-and-concurrency) · [HTTP contract](#http-contract)
 - [Database](#v14-database) · [Privileges](#ownership-and-privileges) · [Migration and recovery](#migration-and-recovery)
-- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#remaining-checks-after-42b)
+- [Delivery gates](#delivery-and-acceptance) · [Permanent regressions](#permanent-regressions) · [Remaining risks](#remaining-checks-after-43)
 
 ## High-level design
 
@@ -105,9 +106,39 @@ Before enabling access, inventory hotels whose managers cannot authenticate afte
 
 Count Unicode code points after consistent NFC normalization. Preserve spaces, permit paste and password managers, never truncate and reject common, compromised and context-specific choices against a local blocklist. No mandatory character mixtures or routine expiration. Require replacement on compromise. Follow [NIST password guidance](https://pages.nist.gov/800-63-4/sp800-63b.html).
 
-Use a maintained Argon2id library with unique random salts, encoded parameters and bounded work off the async event loop. Benchmark a proposed starting point of 64 MiB, three iterations and parallelism one in supported containers. Cap concurrent hashes and bound input before hashing. See [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
+Use a maintained Argon2id library with unique random salts, encoded parameters and bounded work off the async event loop. See the [measured configuration](#internal-credential-service). Cap concurrent hashes and bound input before hashing. See [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
 
 Bound attempts by normalized identifier and trusted client address, including unknown accounts. Protect login, current-password checks, code issuance and redemption. Proposed demo starting limits are five failures per identifier in 15 minutes with progressive 30-second to 15-minute cooldowns and 30 login requests per minute per address. Bound key count, retention and concurrency. Avoid permanent attacker-triggered lockouts. Single-process memory limits reset on restart and cannot coordinate workers. Require shared enforcement before scaling. Never trust arbitrary forwarded client headers.
+
+### Internal credential service
+
+Milestone 4.3 implements [password operations](../backend/app/authentication/passwords.py) and [global credential checks](../backend/app/authentication/credentials.py). All sixteen decisions above still apply. This is a library boundary. FastAPI does not yet open it or accept credentials.
+
+**Setting a password.** Use `await hash_password(password)` on every future setting path. The backend accepts strict Unicode strings up to 512 input code points before NFC processing, enough for canonical decompositions of 128 characters. Reject strings that cannot be encoded as strict UTF-8, including lone surrogates. Count 15–128 code points after NFC. Spaces, tabs, case, punctuation and non-Latin characters remain significant. Reject blank choices and compare the entire normalized password against the versioned local set using a stripped, case-folded copy only. Never alter the value hashed after NFC. A rejection raises `PasswordRejected` with no input details. There is no composition or periodic expiry rule.
+
+The reproducible v1 demo blocklist lives in the password module. It combines curated common and exposed examples, repeated digits, keyboard and numeric sequences, familiar passphrases and HotelScope variants with predictable years and suffixes. It never contacts an external service. This small sample will miss many compromised passwords. Before real use, source and regularly refresh a vetted, locally indexed breach corpus with reviewed provenance, coverage and update integrity. Also review deployment-specific terms and compromise response. Verification uses the same NFC and length bounds without reapplying the setting blocklist during a cost upgrade.
+
+**Argon2id.** The pinned [argon2-cffi API](https://argon2-cffi.readthedocs.io/en/stable/api.html) supplies independent random 16-byte salts and a 32-byte output. Write v19 with 65,536 KiB, three passes and one lane. This exceeds the [OWASP baseline](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) of 19 MiB, two passes and one lane while limiting memory to 64 MiB per running hash. Before native verification accept only canonical v19 Argon2id encodings up to 128 bytes with those field lengths, 19,456–65,536 KiB, two or three passes and one lane. Other formats fail closed. Review the allowlist explicitly before future parameter changes.
+
+A shared per-process executor runs at most two native jobs, including dummy checks and replacement hashing. Ten total admitted jobs bound queued work. Excess demand fails with `CredentialsUnavailable`. Cancelling an await does not free capacity until the underlying job finishes. Budget for 128 MiB of simultaneous Argon2 workspace plus Python, libraries and other application memory **per process**. This bound does not implement account or network throttling.
+
+**Measurement.** In the [isolated runner](INTEGRITY_TESTS.md#credential-checks), Python 3.13.18 on Docker Desktop Linux with 28 logical CPUs and about 15.5 GiB available, warm up with dummy generation, a hash and a correct verification. Time ten batches at each width with a monotonic clock, including dispatch and NFC, excluding database access. Values below are median milliseconds for the whole batch. Peak RSS covers the whole benchmark process.
+
+| Linux image | One hash | One verification | Two parallel hashes | Two parallel verifications | Peak RSS KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 native | 90.1 | 91.2 | 99.6 | 99.7 | 163236 |
+| ARM64 emulated on x86-64 | 414.7 | 405.2 | 407.5 | 413.5 | 204372 |
+
+These measurements support the demo starting point on this host. Native Apple Silicon and deployment load still require measurement. No constant-time response or production capacity guarantee follows.
+
+**Verification.** Open `credential_service()` once as an async context manager and share the service within that event loop. It disposes its own engine on exit. Use `await service.verify(email=..., password=...)`. No other caller fields are accepted.
+
+1. Bound raw email input at 1,024 characters, trim outer whitespace and enforce 254 characters. Accept an unquoted dot-separated local part up to 64 characters and a dotted domain with 1–63 character alphanumeric or hyphen labels, without edge hyphens. Preserve spelling, dots and aliases. PostgreSQL compares both sides with `lower` under the unique index's semantics. This syntax subset performs no mailbox or DNS verification.
+2. Use a separate SCRAM connection as `hotelscope_auth`, with two pooled connections, no overflow and finite checkout, connection, statement and lock timeouts. Close the first READ COMMITTED transaction after `auth_lookup`. Unknown, inactive, deleted, unactivated and unusable rows take a dummy verification for well-formed password inputs using a random discarded secret hashed once per service. Invalid inputs, bad proofs and stale state raise the same `InvalidCredentials`. Unsupported encodings never select native costs. Historical costs and input rejection can still produce timing differences.
+3. Verify and prepare any same-password upgrade off the event loop with no connection held. A fresh transaction rechecks email, UUID, eligibility and verifier. For upgrades, `auth_rehash` first locks and compares the original value and writes REHASH evidence with a fresh request UUID. A subsequent lookup in that transaction must see the same account and replacement. A concurrent rename therefore rolls back both writes. Competing upgrades have one winner. No automatic replay after stale proof or uncertain commit.
+4. Release only a frozen UUID result after commit. SQL parameters and debug rows are suppressed. Encodings use redacted secret wrappers internally. Database and worker failures surface as a sanitized availability error. Do not enable local-variable capture, SQL result tracing or credential payload logging. No per-account verifier cache, password in SQL, session issuance, login timestamp, business principal or hotel access is involved.
+
+**Limit of proof.** A check without rehash observes committed state at the second lookup. It cannot lock the user through the current read-only function. Even a committed upgrade cannot guarantee future eligibility. Never use the returned UUID alone to issue a session. Future issuance needs a reviewed operation that locks and rechecks identity, eligibility and the exact credential evidence in its own mutation transaction. Login evidence, denial recording, request throttling, session lifetime and revocation, HTTP protections and operator workflows remain separate work. v1.4 grants no standalone denial writer and 4.3 changes no grants.
 
 ## Sessions and concurrency
 
@@ -135,7 +166,7 @@ Use the [database conventions](DATABASE.md#column-dictionary) for UUID v4 primar
 
 **Enforcement in 4.2A.** PostgreSQL checks row shapes, finite instants, digest sizes and uniqueness, scoped references and outstanding-token uniqueness. Session revocation cannot precede last activity. Triggers preserve first activation, immutable session and token fields, forward activity within the previous idle window, terminal states and append-only security events. Runtime roles have no direct writes to these tables. `operator_ref` is a non-secret UUID. See the migration for exact event, outcome, reason and attribution checks.
 
-The database cannot establish randomness, hashing provenance, human authority or event truth. Secure generation and Argon2id verification, activity and wall-time decisions, the five-session limit, proof validation, single-use redemption, mass invalidation, eligibility checks and cross-row audit completeness still need service transactions and additional scoped operations. The flows above and HTTP contracts below are future requirements.
+The database cannot establish randomness, hashing provenance, human authority or event truth. Secure token generation, activity and wall-time decisions, the five-session limit, proof validation, single-use redemption, mass invalidation, eligibility checks and cross-row audit completeness still need service transactions and additional scoped operations. The full session flows above and HTTP contracts below remain future requirements.
 
 ### users
 
@@ -185,12 +216,12 @@ Retain synthetic records until the dedicated disposable environment is retired. 
 | Caller | Function | Effect |
 | --- | --- | --- |
 | `hotelscope_auth` | `auth_lookup(text)` | One case-insensitive email lookup. Returns only UUID and encoded verifier for an activated, active, undeleted account. |
-| `hotelscope_auth` | `auth_rehash(uuid,text,text,uuid)` | Lock eligible account, compare existing encoding, conditionally replace it and append REHASH evidence. Returns boolean. This trusts the future verifier to establish same-password proof. |
+| `hotelscope_auth` | `auth_rehash(uuid,text,text,uuid)` | Lock eligible account, compare existing encoding, conditionally replace it and append REHASH evidence. Returns boolean. This trusts the credential service to establish same-password proof. |
 | `hotelscope_operator` | `auth_create_pending(uuid,text,text,text,text,uuid,uuid)` | Create an inactive account with a caller-supplied unusable Argon2id verifier and append ACCOUNT_CREATE evidence. Returns the new UUID. No activation or hotel grant. |
 | `hotelscope_app` | `auth_session_valid(uuid,uuid)` | Read-only boolean for internal session ID and subject. Checks eligibility, revocation and deadlines. Never authenticates a raw cookie. |
 | Trigger invocation only | `auth_guard_transition()` | Invoker rights, four triggers. No runtime EXECUTE. |
 
-All five functions are migrator-owned, with `pg_catalog, pg_temp` search path and qualified relations. The four callable functions need definer authority to avoid direct table grants. Credential writes accept bounded Argon2id-shaped encodings only. Structural checks do not validate cost, salt randomness or actual password knowledge. Never pass plaintext. The future trusted credential process can look up individual verifiers and request rehashes, so it remains security-sensitive. No password reset, session creation, token issuance, standalone audit writer or administrative browsing privilege is granted yet.
+All five functions are migrator-owned, with `pg_catalog, pg_temp` search path and qualified relations. The four callable functions need definer authority to avoid direct table grants. Credential writes accept bounded Argon2id-shaped encodings only. Structural checks do not validate cost, salt randomness or actual password knowledge. Never pass plaintext. The trusted credential process can look up individual verifiers and request rehashes, so it remains security-sensitive. No password reset, session creation, token issuance, standalone audit writer or administrative browsing privilege is granted yet.
 
 **Target responsibilities across Milestone 4** follow. Expand the interface only with reviewed, separately tested service operations.
 
@@ -273,7 +304,7 @@ Use 401 for missing or invalid authentication or failed password proof, 403 for 
 
 ## Delivery and acceptance
 
-These are future gates. A slice is complete only with its own passing checks and retained earlier regressions. The [3.9D demonstration](DEMO.md) uses synthetic identities and does not exercise these gates.
+These are delivery gates. A slice is complete only with its own passing checks and retained earlier regressions. The [3.9D demonstration](DEMO.md) uses synthetic identities and does not exercise these gates.
 
 | Slice | Depends on | Measurable exit criteria |
 | --- | --- | --- |
@@ -304,7 +335,7 @@ Use a dedicated, explicitly marked disposable Compose project and volume separat
 
 Reuse [synthetic hotel configuration](../backend/app/business/demo.py). Provision distinct `example.invalid` accounts for the hotel manager, Front Office receptionist and a department manager and staff member in each of Housekeeping and Maintenance. Add a second hotel for the shared-user regression. Record actual synthetic activation at direct setup. Accept fresh passwords privately through hidden prompts, hash in the container and never publish defaults, pass secrets on command lines or print them. Reruns preserve IDs, credentials, suspensions and retirements. No real guests, production secrets, email or live model dependency.
 
-## Remaining checks after 4.2B
+## Remaining checks after 4.3
 
 The approved choices settle the account and session model. The following engineering risks remain open for verification. They do not authorize any change to historical contracts.
 

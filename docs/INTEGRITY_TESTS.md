@@ -7,7 +7,7 @@ Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 and v1.3 to released v1.4, Alembic check and all 362 discoverable tests, including seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to released v1.4, Alembic check and all 383 discoverable tests, including 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -28,7 +28,7 @@ The archive suites use [the same helper](../backend/archive.sh) as [developer re
 
 The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `c47f1a9e62bd` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
 
-The nine projects cover **383 distinct Python tests** (362 discovery, eight historical migration, eleven v1.4 migration and two archive tests). The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 389. Reruns, subtests and additional SQL probes do not increase this count.
+The nine projects cover **404 distinct Python tests** (383 discovery, eight historical migration, eleven v1.4 migration and two archive tests). The six [frontend health checks](../frontend/tests/health.test.mjs) bring the total to 410. Reruns, subtests and additional SQL probes do not increase this count.
 
 Use [compose.integrity.yaml](../compose.integrity.yaml) on its own. It has a private
 network, no published ports, read-only source mounts and PostgreSQL 17 storage in tmpfs.
@@ -144,8 +144,8 @@ try {
 ### Execution and isolation
 
 Ordinary `python -m unittest discover -s tests -v` from the backend working directory
-without `INTEGRITY_ID` skips 277 isolated tests. The five health tests use the configured
-database. The other 80 tests are offline, including in-memory upgrade and downgrade SQL
+without `INTEGRITY_ID` skips 288 isolated tests. The five health tests use the configured
+database. The other 90 tests are offline, including in-memory upgrade and downgrade SQL
 generation. No opt-in migration module matches the discovery pattern.
 
 The full backend run separates administrator provisioning from migrator-owned DDL,
@@ -166,6 +166,14 @@ Async authentication fixtures use the verified disposable migrator in rollback-o
 They reload records after clearing the identity map, opt in to digest and relationship loads,
 and exercise database guards independently of ORM update guards. The [mapper test](../backend/tests/test_models.py) runs configuration in a
 fresh Python process so earlier tests cannot hide mapper warnings.
+
+### Credential checks
+
+The backend suite includes ten [offline password tests](../backend/tests/test_passwords.py) and eleven [restricted credential tests](../backend/tests/test_credentials.py). For a focused run append `python -m unittest -v tests.test_passwords tests.test_credentials` after the test service name in the backend command. Use a fresh project for full discovery. The runner receives the disposable auth password as `AUTH_PASSWORD`. Normal backend discovery needs no operator or administrator password in the test container.
+
+The service uses real restricted connections. The guarded migrator supplies independent synthetic fixtures, checks committed evidence and holds a competing password update until PostgreSQL reports a blocked rehash. Concurrent upgrades synchronize after password verification. Commit failure and account rename exercise rollback. Synthetic identities and append-only audit evidence live until the disposable cluster is removed.
+
+To reproduce the [password measurements](AUTHENTICATION.md#internal-credential-service), use a fresh backend project with the same build and cleanup. Replace only the backend run line with `docker compose @compose run --rm --no-deps -T test python -m tests.benchmark_passwords` in PowerShell or `integrity_compose run --rm --no-deps -T test python -m tests.benchmark_passwords` in the macOS block. The [benchmark](../backend/tests/benchmark_passwords.py) uses generated input without a database and prints only platform and aggregate measurements. Record native versus emulated execution separately.
 
 ### Opt-in migration checks
 

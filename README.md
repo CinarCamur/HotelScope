@@ -1,8 +1,8 @@
 # HotelScope
 
-HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.4](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). The backend also implements [lifecycle commands](docs/BUSINESS_LOGIC.md#complaint-lifecycle), [SLA evaluation](docs/SLA.md#reading-results), [internal notes and mentions](docs/BUSINESS_LOGIC.md#internal-notes) and the [in-app inbox](docs/NOTIFICATIONS.md#inbox). Milestone 3.9B includes [mock analysis, comparison and evaluation](docs/ANALYSIS.md). Milestone 3.9C adds [manager reports](docs/REPORTING.md). These are internal Python services. Authentication, HTTP business routes, workflow screens and live AI integration remain planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
+HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.4](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). The backend also implements [lifecycle commands](docs/BUSINESS_LOGIC.md#complaint-lifecycle), [SLA evaluation](docs/SLA.md#reading-results), [internal notes and mentions](docs/BUSINESS_LOGIC.md#internal-notes) and the [in-app inbox](docs/NOTIFICATIONS.md#inbox). Milestone 3.9B includes [mock analysis, comparison and evaluation](docs/ANALYSIS.md). Milestone 3.9C adds [manager reports](docs/REPORTING.md). These are internal Python services. Browser login, HTTP business routes, workflow screens and live AI integration remain planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
 
-**Milestone 4.2B maps the v1.4 authentication tables and activation timestamp.** See [upgrade to v1.4](#upgrade-to-v14) for the two new provisioning secrets, staged grants and unfiltered Alembic check. No staff sign-in or [authentication endpoints](docs/AUTHENTICATION.md#http-contract) are available yet.
+**Milestone 4.3 adds [internal credential verification](docs/AUTHENTICATION.md#internal-credential-service).** Rebuild the backend image for the pinned Argon2id dependencies. Verification requires released v1.4 and the existing auth secret. Health checks do not invoke it or upgrade a database. See [upgrade to v1.4](#upgrade-to-v14) for the two new provisioning secrets, staged grants and unfiltered Alembic check. No staff sign-in or [authentication endpoints](docs/AUTHENTICATION.md#http-contract) are available yet.
 
 ## Prerequisites
 
@@ -37,7 +37,7 @@ Use a password manager to generate **five different random passwords** (for exam
 | `POSTGRES_PASSWORD` | Administrator password used by PostgreSQL and the setup job. |
 | `APP_PASSWORD` | Login for `hotelscope_app`, used by FastAPI. |
 | `MIGRATION_PASSWORD` | Login for `hotelscope_migrator`, used by Alembic. |
-| `AUTH_PASSWORD`, `OPERATOR_PASSWORD` | Separate restricted `hotelscope_auth` and `hotelscope_operator` logins. Only the setup job receives these secrets. |
+| `AUTH_PASSWORD`, `OPERATOR_PASSWORD` | Separate restricted `hotelscope_auth` and `hotelscope_operator` logins. Setup receives both. The backend also receives `AUTH_PASSWORD` for the separate credential engine. Keep the operator secret out of runtime services. |
 | `FRONTEND_PORT`, `BACKEND_PORT` | Optional host ports, defaulting to 5173 and 8000. Change these if a port is busy. |
 
 ## Start

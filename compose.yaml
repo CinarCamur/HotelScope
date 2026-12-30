@@ -55,6 +55,7 @@ services:
       <<: *database
       POSTGRES_USER: hotelscope_app
       POSTGRES_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
+      AUTH_PASSWORD: ${AUTH_PASSWORD:-}
       WATCHFILES_FORCE_POLLING: "true"
     depends_on:
       provision:
