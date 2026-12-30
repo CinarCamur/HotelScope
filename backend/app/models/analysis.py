@@ -24,7 +24,7 @@ from . import enums
 from .common import UUIDPrimaryKey, nonblank, reference
 
 if TYPE_CHECKING:
-    from .complaints import Complaint
+    from .complaints import Complaint, ComplaintCategory
     from .organization import Department, Hotel, HotelMembership
     from .reviews import Review
 
@@ -205,6 +205,8 @@ class AnalysisIssue(UUIDPrimaryKey, Base):
         "description",
         "predicted_department_id",
         "predicted_severity",
+        "predicted_category_id",
+        "predicted_type",
     )
 
     hotel_id: Mapped[UUID] = mapped_column(PG_UUID)
@@ -227,11 +229,14 @@ class AnalysisIssue(UUIDPrimaryKey, Base):
         TIMESTAMP(timezone=True),
         server_default=text("now()"),
     )
+    predicted_category_id: Mapped[UUID | None] = mapped_column(PG_UUID)
+    predicted_type: Mapped[enums.ComplaintType | None] = mapped_column(enums.COMPLAINT_TYPE)
 
     hotel: Mapped[Hotel] = relationship(viewonly=True)
     review: Mapped[Review] = relationship(viewonly=True)
     analysis_step: Mapped[AnalysisStep] = relationship(viewonly=True)
     predicted_department: Mapped[Department | None] = relationship(viewonly=True)
+    predicted_category: Mapped[ComplaintCategory | None] = relationship(viewonly=True)
     complaint: Mapped[Complaint | None] = relationship(viewonly=True)
     decider: Mapped[HotelMembership | None] = relationship(viewonly=True)
     feedback: Mapped[list[AIFeedback]] = relationship(viewonly=True)
@@ -247,6 +252,19 @@ class AnalysisIssue(UUIDPrimaryKey, Base):
             ["hotel_id", "predicted_department_id"],
             ["departments.hotel_id", "departments.id"],
         ),
+        reference(
+            ["hotel_id", "predicted_department_id", "predicted_category_id"],
+            [
+                "complaint_categories.hotel_id",
+                "complaint_categories.department_id",
+                "complaint_categories.id",
+            ],
+        ),
+        CheckConstraint(
+            "predicted_category_id IS NULL OR predicted_department_id IS NOT NULL",
+            name="category_department",
+        ),
+        UniqueConstraint("hotel_id", "complaint_id", "id"),
         reference(
             ["hotel_id", "review_id", "complaint_id"],
             ["complaints.hotel_id", "complaints.review_id", "complaints.id"],
@@ -291,6 +309,7 @@ class AnalysisIssue(UUIDPrimaryKey, Base):
 
 class AIFeedback(UUIDPrimaryKey, Base):
     __tablename__ = "ai_feedback"
+    append_only = True
 
     hotel_id: Mapped[UUID] = mapped_column(PG_UUID)
     review_id: Mapped[UUID] = mapped_column(PG_UUID)

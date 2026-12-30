@@ -1,6 +1,6 @@
 # HotelScope
 
-Milestone 2 adds the [approved v1.2 database schema](docs/DATABASE.md), SQLAlchemy 2 models and an Alembic migration to the React connection status page, FastAPI and PostgreSQL 17. Review intake, authentication and analysis services are still planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
+HotelScope includes a React connection status page, FastAPI health endpoint, PostgreSQL 17, [database v1.3](docs/DATABASE.md) and internal services for [manual intake](docs/BUSINESS_LOGIC.md#intake-and-replay), [classification, ownership and scoped queues](docs/BUSINESS_LOGIC.md#complaint-work-and-queues). The backend also implements [lifecycle commands](docs/BUSINESS_LOGIC.md#complaint-lifecycle), [SLA evaluation](docs/SLA.md#reading-results), [internal notes and mentions](docs/BUSINESS_LOGIC.md#internal-notes) and the [in-app inbox](docs/NOTIFICATIONS.md#inbox). Milestone 3.9B includes [mock analysis, comparison and evaluation](docs/ANALYSIS.md). Milestone 3.9C adds [manager reports](docs/REPORTING.md). These are internal Python services. Authentication, HTTP business routes, workflow screens and live AI integration remain planned. No external API keys or guest data are needed. The [project brief](PROJECT.md) describes the planned features. The repository's root `index.html` is the separate project website.
 
 ## Prerequisites
 
@@ -10,7 +10,7 @@ Run the commands below from the repository root. Use a dedicated local database 
 
 ## Configure once
 
-**Existing installation?** Read [Existing volumes](#existing-volumes) first. Keep any existing `.env` and add only missing settings.
+**Existing installation?** Read [Existing volumes](#existing-volumes) first. Keep any existing `.env` and add only missing settings. For an installed v1.2 database go directly to [the upgrade procedure](#upgrade-an-existing-v12-database) before starting the full stack.
 
 For a new checkout, create the ignored `.env` file from [.env.example](.env.example).
 
@@ -84,20 +84,81 @@ docker compose exec backend pip check
 
 The frontend tests use Node's built-in test runner. Backend tests need the local database and include a deliberately slow query that PostgreSQL cancels. The probe allows 0.5 seconds for pool checkout, 2 seconds to connect, 1 second per statement and 4 seconds overall. Docker's HTTP client waits 5 seconds. The browser deadline is 6 seconds.
 
-Ordinary backend discovery runs health and offline ORM tests and skips the database integrity class. Follow [Isolated database integrity tests](docs/INTEGRITY_TESTS.md) to verify PostgreSQL constraints, schema definitions, permissions and persistence with disposable fixtures. Run that Compose file separately from the development stack.
+Ordinary backend discovery runs health and offline tests and skips the isolated database classes. Follow [Isolated database integrity tests](docs/INTEGRITY_TESTS.md) for the full suite and separate opt-in migration regressions. Run that Compose file separately from the development stack.
+
+For the Milestone 3.9D service walkthrough, see the [synthetic demonstration](docs/DEMO.md) and [acceptance matrix](docs/ACCEPTANCE_TESTS.md).
 
 ### Migrations
 
-Application startup does not apply migrations. For a fresh installation, complete [Start](#start) first. For a Milestone 1 installation, follow [Existing volumes](#existing-volumes) and start the stack with the original volume and credentials. In both cases, run the following while the stack is running. Build the separate `migrate` service on first use and after backend dependency changes.
+The repository chain is `base → a137d82f0c49` (Milestone 2, v1.2) `→ b83c29e41f06` (v1.3 head). Pulling code and starting services leave each developer's installed revision unchanged. Use `current` to check it. The commands below work from the repository root in PowerShell and macOS shells. Stop at any failure.
+
+#### Fresh installation
+
+Complete [Start](#start) and wait for provisioning. For an empty Milestone 1 database first follow [Existing volumes](#existing-volumes). Build the migration image on first use and after dependency changes.
 
 ```sh
 docker compose build migrate
-docker compose run --rm --no-deps migrate upgrade head
+docker compose run --rm --no-deps migrate current
+```
+
+An empty database initially reports no revision. If it already has v1.2, follow the upgrade procedure below. For a fresh installation run the following command and finish with [verification](#verify-and-resume). The first revision installs 17 tables, four roles and seven sources including `IN_PERSON`. Neither revision creates hotel or guest data.
+
+```sh
+docker compose run --rm --no-deps migrate upgrade b83c29e41f06
+```
+
+#### Upgrade an existing v1.2 database
+
+Use the original project, volume and credentials. First run the [disposable tests](docs/INTEGRITY_TESTS.md) on the intended PostgreSQL 17 image. Schedule a maintenance window. Stop imports, workers and other writers, close open database transactions and keep the database running. The migration takes exclusive table locks and rewrites data. Allow disk space for the rewrites and backup.
+
+```sh
+docker compose stop backend
+docker compose up -d --wait db
+docker compose build provision migrate
+docker compose run --rm --no-deps migrate current
+```
+
+Wait for a healthy database. Confirm `a137d82f0c49` and the intended volume before proceeding. If already at the target, skip the upgrade. Investigate any other revision.
+
+**Back up before changing privileges or schema.** Use a fresh filename for each backup. The commands assume the original PostgreSQL container's local administrator socket access. Keep the archive private, outside Git, with a separate secure copy of the matching configuration and credentials. Use Compose copy to preserve binary bytes on Windows.
+
+```sh
+docker compose exec -T db sh -ec 'export PGUSER=$POSTGRES_USER PGDATABASE=$POSTGRES_DB; umask 077; test ! -e /tmp/hs-v12.dump; pg_dump -Fc -f /tmp/hs-v12.dump; pg_restore -l /tmp/hs-v12.dump >/dev/null'
+docker compose cp db:/tmp/hs-v12.dump ./hs-v12.dump
+```
+
+Verify the host archive by [restoring a separate copy](#restore-a-backup) before continuing. Keep writers stopped. Recheck role setup and apply only the intended revision.
+
+```sh
+docker compose run --rm --no-deps provision
+docker compose run --rm --no-deps migrate upgrade b83c29e41f06
+```
+
+#### Verify and resume
+
+```sh
 docker compose run --rm --no-deps migrate current
 docker compose run --rm --no-deps migrate check
 ```
 
-At Milestone 2, `current` should report `a137d82f0c49 (head)` and `check` should find no new upgrade operations. The initial revision creates 17 application tables and seeds four roles and seven review sources, including `IN_PERSON`. It creates no hotels, accounts or guest data. Repeating `upgrade head` on an up-to-date database leaves the seeds in place. Never downgrade a development volume to test installation. The initial downgrade drops the application tables and their data.
+Expect `b83c29e41f06 (head)` and no new upgrade operations. The migration verifies the [target inventory](docs/DATABASE.md#target-inventory) and grants before commit. Expect 19 application tables, 241 columns including two stored generated columns, 13 native enums, 19 primary keys, 70 foreign keys, 27 unique constraints, 110 checks (226 named constraints total) and 23 explicit indexes. Compare important record counts and representative historical IDs, fingerprints and deadlines with the backup. Restart the backend with `docker compose up -d --build backend`, check `/health` and resume other writers only after successful verification.
+
+On failure leave writers stopped, check `current` and investigate the error. An aborted upgrade should leave v1.2 intact. Resolve drift before retrying. Never stamp past a failed guard. A v1.3 downgrade is restricted to compatible seed-only disposable databases. The initial downgrade deletes application tables. Use forward repair or separately approved recovery for populated databases.
+
+#### Restore a backup
+
+With the original cluster and provisioned roles available, restore into a **new database**. Choose unused names for the database and incoming archive. Never point this procedure at an existing destination. Stop immediately if database creation fails. The archive includes object ownership and grants. Cluster logins and passwords are separate.
+
+```sh
+docker compose cp ./hs-v12.dump db:/tmp/hs-restore.dump
+docker compose exec -T db sh -ec 'export PGUSER=$POSTGRES_USER; createdb -T template0 hs_restore; pg_restore --exit-on-error --single-transaction -d hs_restore /tmp/hs-restore.dump'
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore provision
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore migrate current
+```
+
+Confirm the archived revision (`a137d82f0c49` here), ownership, grants and expected data in the copy. A rehearsal leaves the configured database unchanged. For actual recovery, keep writers stopped, retain the original database and switch `POSTGRES_DB` in the private configuration only after approval. Use matching application code or upgrade the verified copy before resuming. Securely retire temporary archives and rehearsal copies when no longer needed.
+
+#### Ownership and future revisions
 
 The administrator provisions logins. `hotelscope_migrator` owns the migrated objects and maintains Alembic metadata. FastAPI uses `hotelscope_app` with [restricted table and column privileges](docs/DATABASE.md#dependency-order-and-grants). Lookups are read-only, history and feedback are append-only, and account reads exclude credentials. The application cannot administer the schema or physically delete records.
 

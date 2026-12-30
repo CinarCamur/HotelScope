@@ -1,4 +1,4 @@
-"""Shared column and constraint definitions for the v1.2 schema."""
+"""Shared column and constraint definitions for the HotelScope schema."""
 
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
@@ -77,7 +77,10 @@ def _stamp_insert(mapper: Mapper, connection: Connection, row: Timestamps) -> No
 def _protect_identity(mapper: Mapper, connection: Connection, row: Base) -> None:
     # ORM flush guard. Future grants must also cover direct SQL and bulk writes.
     state = inspect(row)
-    for key in ("id", "hotel_id", "review_id", "created_at", *getattr(row, "immutable_fields", ())):
+    protected = ("id", "hotel_id", "review_id", "created_at", *getattr(row, "immutable_fields", ()))
+    if getattr(row, "append_only", False):
+        protected = mapper.column_attrs.keys()
+    for key in protected:
         if key in state.attrs and state.attrs[key].history.has_changes():
             raise ValueError(f"{mapper.local_table.name}.{key} is immutable")
     if isinstance(row, Timestamps) and state.attrs.updated_at.history.has_changes():

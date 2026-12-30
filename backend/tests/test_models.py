@@ -27,10 +27,9 @@ class ModelTests(unittest.TestCase):
         # Other tests may already have triggered automatic mapper configuration.
         script = """
 import warnings
-from sqlalchemy.exc import SAWarning
 from sqlalchemy.orm import configure_mappers
 
-warnings.simplefilter("error", SAWarning)
+warnings.simplefilter("error")
 from app import models
 configure_mappers()
 """
@@ -41,16 +40,19 @@ configure_mappers()
 
     def test_schema_inventory(self):
         expected = {
-            "hotels": 11, "users": 11, "roles": 5, "hotel_memberships": 10,
-            "departments": 10, "review_sources": 6, "reviews": 16,
-            "complaint_categories": 9, "complaints": 26, "complaint_history": 13,
-            "complaint_assignment_history": 6, "complaint_comments": 9,
-            "analysis_runs": 17, "analysis_steps": 17, "analysis_issues": 15,
-            "ai_feedback": 12, "sla_policies": 8,
+            "hotels": 12, "users": 11, "roles": 5, "hotel_memberships": 10,
+            "departments": 10, "review_sources": 6, "reviews": 17,
+            "complaint_categories": 9, "complaints": 30, "complaint_history": 24,
+            "complaint_assignment_history": 6, "complaint_comments": 10,
+            "analysis_runs": 17, "analysis_steps": 17, "analysis_issues": 17,
+            "ai_feedback": 12, "sla_policies": 10, "complaint_mentions": 7, "notifications": 11,
         }
         self.assertEqual({name: len(t.c) for name, t in TABLES.items()}, expected)
         self.assertEqual({m.local_table for m in Base.registry.mappers}, set(TABLES.values()))
-        self.assertEqual(sum(c.nullable for t in TABLES.values() for c in t.c), 76)
+        self.assertEqual(sum(len(t.c) for t in TABLES.values()), 241)
+        self.assertEqual(sum(c.nullable for t in TABLES.values() for c in t.c), 100)
+        self.assertEqual({getattr(models, name) for name in models.__all__},
+                         {m.class_ for m in Base.registry.mappers})
         for table in TABLES.values():
             self.assertEqual(table.primary_key.columns.keys(), ["id"])
             self.assertIsInstance(table.c.id.type, UUID)
@@ -75,6 +77,9 @@ configure_mappers()
                 self.assertIn(f"CONSTRAINT {name} ", ddl)
                 constraints[type(constraint).__name__] += 1
             for index in table.indexes:
+                self.assertNotIn(index.name, names)
+                self.assertLessEqual(len(index.name), 63)
+                names.add(index.name)
                 sql = str(CreateIndex(index).compile(dialect=PG))
                 self.assertIn(f"INDEX {index.name} ON {table.name}", sql)
                 indexes[bool(index.unique)] += 1
@@ -84,23 +89,26 @@ configure_mappers()
                 if isinstance(c.type, TIMESTAMP):
                     self.assertTrue(c.type.timezone)
         self.assertEqual(constraints, {
-            "PrimaryKeyConstraint": 17, "ForeignKeyConstraint": 57,
-            "UniqueConstraint": 23, "CheckConstraint": 93,
+            "PrimaryKeyConstraint": 19, "ForeignKeyConstraint": 70,
+            "UniqueConstraint": 27, "CheckConstraint": 110,
         })
-        self.assertEqual(indexes, {True: 6, False: 11})
-        self.assertEqual(len(types), 10)
+        self.assertEqual(indexes, {True: 11, False: 12})
+        self.assertEqual(len(types), 13)
         for name, enum in types.items():
+            self.assertIs(enum.metadata, Base.metadata)
+            self.assertEqual(enum.enums, [member.value for member in enum.enum_class])
             ddl = str(CreateEnumType(enum).compile(dialect=PG))
             self.assertIn(f"CREATE TYPE {name} AS ENUM", ddl)
 
     def test_reference_targets_and_order(self):
         seen = set()
         for table in Base.metadata.sorted_tables:
-            seen.add(table)  # Allow the users self-reference.
+            seen.add(table)  # Allow user and submission self-references.
             for fk in table.foreign_key_constraints:
                 parent = fk.referred_table
                 self.assertIn(parent, seen)
                 self.assertEqual((fk.ondelete, fk.onupdate), ("RESTRICT", "NO ACTION"))
+                self.assertIn(fk.match, (None, "SIMPLE"))
                 targets = [parent.primary_key.columns.keys()]
                 targets.extend(
                     c.columns.keys() for c in parent.constraints if isinstance(c, UniqueConstraint)
@@ -114,20 +122,28 @@ configure_mappers()
     def test_scoped_relationships_and_shared_key(self):
         for mapper in Base.registry.mappers:
             table = mapper.local_table
-            joins = [
-                {(e.parent, e.column) for e in fk.elements}
+            joins = {
+                frozenset((e.parent, e.column) for e in fk.elements)
                 for fk in table.foreign_key_constraints
-            ]
+            }
+            mapped = set()
             for rel in mapper.relationships:
                 self.assertFalse(rel.cascade.delete or rel.cascade.delete_orphan)
                 if not rel.uselist and rel.key != "assignment":
-                    self.assertIn(set(rel.local_remote_pairs), joins, str(rel))
+                    mapped.add(frozenset(rel.local_remote_pairs))
+                else:
+                    reverse = [
+                        {(e.column, e.parent) for e in fk.elements}
+                        for fk in rel.mapper.local_table.foreign_key_constraints
+                    ]
+                    self.assertIn(set(rel.local_remote_pairs), reverse, str(rel))
                 if not rel.viewonly:
                     self.assertIn(rel.key, {"event", "assignment"})
                     self.assertFalse(rel.uselist)
                     pair = (TABLES["complaint_history"].c.id,
                             TABLES["complaint_assignment_history"].c.id)
                     self.assertEqual(rel.synchronize_pairs, [pair])
+            self.assertEqual(mapped, joins, table.name)
 
         event = models.ComplaintHistory(hotel_id=uuid4())
         detail = models.ComplaintAssignmentHistory(hotel_id=event.hotel_id, event=event)
@@ -137,7 +153,8 @@ configure_mappers()
     def test_orm_rejects_rewriting_scope_or_creation_identity(self):
         mapper = inspect(models.Complaint)
         for key in ("hotel_id", "review_id", "created_by", "manual_request_key",
-                    "manual_request_hash", "is_intake", "created_at"):
+                    "manual_request_hash", "manual_request_version", "location", "policy_scope",
+                    "is_intake", "created_at"):
             with self.subTest(column=key):
                 ticket = models.Complaint(id=uuid4(), hotel_id=uuid4(), review_id=uuid4())
                 make_transient_to_detached(ticket)

@@ -7,13 +7,13 @@ import sqlalchemy as sa
 USER_READ = {"id", "first_name", "last_name", "is_active", "deleted_at"}
 TABLE_INSERT = {
     "departments", "hotel_memberships", "complaint_categories", "sla_policies",
-    "reviews", "complaints", "complaint_history", "complaint_assignment_history",
+    "reviews", "complaints", "complaint_assignment_history", "complaint_mentions", "notifications",
     "complaint_comments", "analysis_runs", "analysis_steps", "analysis_issues", "ai_feedback",
 }
-TABLE_SELECT = TABLE_INSERT | {"roles", "review_sources", "hotels"}
+TABLE_SELECT = TABLE_INSERT | {"roles", "review_sources", "hotels", "complaint_history"}
 UPDATE_COLUMNS = {
     "users": {"updated_at"},
-    "hotels": {"updated_at"},
+    "hotels": {"updated_at", "working_language"},
     "departments": {"is_active", "updated_at", "deleted_at", "deleted_by"},
     "hotel_memberships": {"is_active", "deactivated_at", "updated_at"},
     "complaint_categories": {"is_active", "updated_at"},
@@ -23,9 +23,11 @@ UPDATE_COLUMNS = {
         "department_id", "category_id", "title", "description", "severity", "status",
         "assigned_to", "assigned_by", "assigned_at", "resolved_at", "resolution_note",
         "sla_policy_id", "response_due_at", "first_response_at", "due_at",
-        "updated_at", "deleted_at", "deleted_by",
+        "updated_at", "deleted_at", "deleted_by", "complaint_type",
     },
-    "complaint_comments": {"content", "updated_at", "deleted_at", "deleted_by"},
+    "complaint_comments": {"content", "updated_at", "deleted_at", "deleted_by", "edited_at"},
+    "complaint_mentions": {"removed_at"},
+    "notifications": {"read_at"},
     "analysis_runs": {
         "status", "completed_at", "error_code", "error_message",
         "manual_decision", "reviewed_by", "reviewed_at", "review_reason",
@@ -63,15 +65,25 @@ def assert_privileges(case, conn):
         WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
           AND a.attnum > 0 AND NOT a.attisdropped
     """).all()
-    case.assertEqual(len(columns), (201 + 1) * 4)  # Include alembic_version.version_num.
+    case.assertEqual(len(columns), (241 + 1) * 4)  # Include alembic_version.version_num.
     for name, column, privilege, allowed, grantable in columns:
         expected = {
             "SELECT": name in TABLE_SELECT or (name == "users" and column in USER_READ),
-            "INSERT": name in TABLE_INSERT,
+            "INSERT": name in TABLE_INSERT or (
+                name == "complaint_history" and column != "evidence_version"
+            ),
             "UPDATE": column in UPDATE_COLUMNS.get(name, ()),
             "REFERENCES": False,
         }
         case.assertEqual((allowed, grantable), (expected[privilege], False), (name, column, privilege))
+
+    enums = conn.exec_driver_sql("""
+        SELECT typname, pg_get_userbyid(typowner), has_type_privilege(oid, 'USAGE')
+        FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typtype = 'e'
+    """).all()
+    case.assertEqual(len(enums), 13)
+    for name, owner, allowed in enums:
+        case.assertEqual((owner, allowed), ("hotelscope_migrator", False), name)
 
 
 def _expressions(conn, table, expressions):
@@ -95,14 +107,27 @@ def assert_catalog(case, conn, metadata):
             model = table.c[key]
             datatype = model.type.compile(dialect=conn.dialect)
             case.assertEqual(col["type"].compile(dialect=conn.dialect), datatype, (name, key))
+            case.assertEqual("computed" in col, model.computed is not None, (name, key))
+            if model.computed is not None:
+                case.assertIs(col["computed"]["persisted"], True, (name, key))
+                expected[key] = str(model.computed.sqltext)
+                installed[key] = col["computed"]["sqltext"]
+                continue
             default = ddl.get_column_default_string(model)
             case.assertEqual(col["default"] is None, default is None, (name, key))
             if default is not None:
                 # A literal enum default acquires its target type during CREATE TABLE.
                 expected[key] = f"CAST(({default}) AS {datatype})"
-                installed[key] = col["default"]
+                installed[key] = f"CAST(({col['default']}) AS {datatype})"
 
-        for fk in inspector.get_foreign_keys(name):
+        foreign_keys = {fk.name: fk for fk in table.foreign_key_constraints}
+        reflected = inspector.get_foreign_keys(name)
+        case.assertEqual({fk["name"] for fk in reflected}, set(foreign_keys))
+        for fk in reflected:
+            model = foreign_keys[fk["name"]]
+            case.assertEqual(fk["constrained_columns"], model.column_keys, fk["name"])
+            case.assertEqual(fk["referred_table"], model.referred_table.name, fk["name"])
+            case.assertEqual(fk["referred_columns"], [e.column.name for e in model.elements], fk["name"])
             options = fk["options"]
             case.assertEqual(options.get("ondelete"), "RESTRICT", fk["name"])
             case.assertEqual(options.get("onupdate", "NO ACTION"), "NO ACTION", fk["name"])
@@ -121,8 +146,11 @@ def assert_catalog(case, conn, metadata):
             model = indexes[key]
             case.assertEqual(idx["unique"], model.unique, key)
             case.assertEqual(idx.get("include_columns", []), [], key)
-            case.assertEqual(idx.get("column_sorting", {}),
-                             {"created_at": ("desc",)} if key == "ix_reviews_recent" else {}, key)
+            descending = {
+                "ix_reviews_recent": ["created_at"],
+                "ix_notice_inbox": ["created_at", "id"],
+            }.get(key, [])
+            case.assertEqual(idx.get("column_sorting", {}), {k: ("desc",) for k in descending}, key)
             if key == "uq_users_email_ci":
                 case.assertEqual(len(idx["expressions"]), 1)
                 expected["email_expression"] = "lower(email)"
@@ -130,6 +158,9 @@ def assert_catalog(case, conn, metadata):
             elif key == "ix_reviews_recent":
                 # desc("created_at") is an expression, omitted from Index.columns.
                 case.assertEqual(idx["column_names"], ["hotel_id", "created_at"], key)
+            elif key == "ix_notice_inbox":
+                case.assertEqual(idx["column_names"],
+                                 ["hotel_id", "recipient_membership_id", "created_at", "id"], key)
             else:
                 case.assertEqual(idx["column_names"], model.columns.keys(), key)
             predicate = model.dialect_options["postgresql"]["where"]

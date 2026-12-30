@@ -8,9 +8,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from .business.sessions import business_engine
 from .database import database_url
 
-# Limit the probe independently of Alembic and any future application queries.
+# Limit the probe independently of Alembic and business queries.
 HEALTH_QUERY = text("SELECT 1")
 HEALTH_TIMEOUT = 4
 engine = create_async_engine(
@@ -27,6 +28,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await engine.dispose()
+        await business_engine.dispose()
 
 
 app = FastAPI(title="HotelScope", lifespan=lifespan)

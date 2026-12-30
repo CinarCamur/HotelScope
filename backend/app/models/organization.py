@@ -70,6 +70,7 @@ class Hotel(UUIDPrimaryKey, Timestamps, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), sort_order=92)
     deleted_by: Mapped[UUID | None] = mapped_column(PG_UUID, sort_order=92)
+    working_language: Mapped[str | None] = mapped_column(String(35), sort_order=93)
 
     deleted_by_user: Mapped[User | None] = relationship(viewonly=True)
     departments: Mapped[list[Department]] = relationship(viewonly=True)
@@ -86,6 +87,7 @@ class Hotel(UUIDPrimaryKey, Timestamps, Base):
         nonblank("name"),
         nonblank("city"),
         nonblank("timezone"),
+        nonblank("working_language", optional=True),
     )
 
 
