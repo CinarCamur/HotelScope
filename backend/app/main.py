@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from .authentication.http import authentication, router
+from .authentication.http import AuthenticationResponses, authentication, router
 from .business.sessions import business_engine
 from .database import database_url
 
@@ -34,6 +34,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="HotelScope", lifespan=lifespan)
+app.add_middleware(AuthenticationResponses)
 app.include_router(router)
 
 

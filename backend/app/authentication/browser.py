@@ -54,6 +54,13 @@ async def body[T: Empty](request: Request, schema: type[T]) -> T:
     raise InvalidInput()
 
 
+async def require_empty_body(request: Request):
+    # Content-Length may be absent. Reject immediately without buffering the stream.
+    async for chunk in request.stream():
+        if chunk:
+            raise InvalidInput()
+
+
 def _header(request, name):
     values = request.headers.getlist(name)
     if len(values) > 1:
@@ -82,7 +89,7 @@ class Browser:
         url = urlsplit(self.origin)
         host = url.hostname or ""
         authority = f"[{host}]" if ":" in host else host
-        if url.port is not None:
+        if url.port is not None and url.port != {"http": 80, "https": 443}.get(url.scheme):
             authority += f":{url.port}"
         if self.profile == "loopback":
             valid = url.scheme == "http" and host in ("localhost", "127.0.0.1", "::1")
@@ -125,6 +132,8 @@ class Browser:
         if request.scope["query_string"]:
             raise InvalidInput()
         if request.method == "POST":
+            # Reject ambiguous proofs even when logout cannot check session liveness.
+            _header(request, "x-csrf-token")
             if not origin or not (_header(request, "x-hotelscope-request") or "").strip():
                 raise Forbidden()
             if not re.fullmatch(

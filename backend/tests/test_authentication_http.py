@@ -22,6 +22,78 @@ from tests.test_session_service import PASSWORD, SessionFixtures
 ORIGIN = "http://localhost:5173"
 COOKIE = "hotelscope_session"
 HEADERS = {"Origin": ORIGIN, "X-HotelScope-Request": "1"}
+ROUTING_ERRORS = (
+    ("POST", "login/", 404), ("GET", "me/", 404), ("POST", "logout/?extra=1", 404),
+    ("POST", "logout-all/", 404), ("GET", "unknown", 404),
+    ("OPTIONS", "login", 405), ("POST", "me", 405), ("GET", "logout", 405),
+)
+
+
+@unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
+class AuthenticationLifespan(SessionFixtures, unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, AUTH_PROFILE="loopback", AUTH_ORIGIN=ORIGIN))
+
+    def test_unavailable_logout_across_restarts(self):
+        """HS45A-R01. Only a trusted logout may clear a locally retained cookie."""
+        self.subject, email = self.account()
+        with TestClient(app, base_url=ORIGIN) as client:
+            result = client.post("/auth/login", json={"email": email, "password": PASSWORD}, headers=HEADERS)
+            self.assertEqual(result.status_code, 200)
+            headers = HEADERS | {"X-CSRF-Token": result.json()["csrf_token"]}
+            jar = client.cookies
+        before = self.rows()
+        with patch.dict(os.environ, AUTH_PASSWORD=""), TestClient(app, base_url=ORIGIN, cookies=jar) as client:
+            for changes, data, status in (
+                ({"Origin": "https://example.invalid"}, {}, 403),
+                ({"Host": "other.invalid"}, {}, 403),
+                ({"X-HotelScope-Request": ""}, {}, 403),
+                ({"Cookie": f"{COOKIE}=x; {COOKIE}=y"}, {}, 401),
+                ({}, {"extra": True}, 422),
+            ):
+                with self.subTest(status=status):
+                    denied = client.post("/auth/logout", json=data, headers=headers | changes)
+                    self.assertEqual(denied.status_code, status)
+                    self.assertNotIn("set-cookie", denied.headers)
+            repeated = client.post("/auth/logout", json={}, headers=[*headers.items(), ("X-CSRF-Token", "other")])
+            self.assertEqual(repeated.status_code, 403)
+            self.assertNotIn("set-cookie", repeated.headers)
+            self.assertTrue(COOKIE in client.cookies)
+            failed = client.post("/auth/logout", json={}, headers=headers)
+            self.assertEqual(failed.status_code, 503)
+            self.assertEqual(failed.json(), {"detail": "Authentication unavailable"})
+            self.assertEqual(failed.headers["cache-control"], "no-store")
+            self.assertFalse(COOKIE in client.cookies)
+            self.assertIn("Max-Age=0", failed.headers["set-cookie"])
+            jar = client.cookies
+        with TestClient(app, base_url=ORIGIN, cookies=jar) as client:
+            self.assertEqual(client.get("/auth/me").status_code, 401)
+        self.assertTrue(self.rows() == before)
+
+    def test_disabled_and_failed_startup_recover(self):
+        """HS45A-R06. Health never needs a credential service."""
+        def unavailable():
+            with TestClient(app, base_url=ORIGIN) as client:
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.get("/auth/me").status_code, 503)
+                result = client.post("/auth/login", json={}, headers=HEADERS)
+                self.assertEqual(result.status_code, 503)
+                self.assertNotIn("set-cookie", result.headers)
+            self.assertIsNone(app.state.authentication)
+
+        with patch.dict(os.environ, AUTH_PROFILE="production", AUTH_ORIGIN=""):
+            unavailable()
+            with TestClient(app, base_url=ORIGIN) as client:
+                result = client.post("/auth/logout", json={}, headers=HEADERS)
+                self.assertEqual(result.status_code, 503)
+                self.assertNotIn("set-cookie", result.headers)
+        with patch.dict(os.environ, AUTH_PASSWORD=""):
+            unavailable()
+        with patch.object(credentials, "_dummy_verifier", side_effect=credentials.CredentialsUnavailable()):
+            unavailable()
+        with TestClient(app, base_url=ORIGIN) as client:
+            self.assertEqual(client.get("/auth/me").status_code, 401)
+            self.assertEqual(client.get("/health").status_code, 200)
 
 
 @unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
@@ -76,6 +148,32 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         )))
         self.assertTrue(self.me().json() == result.json())
         self.assertNotIn("set-cookie", self.me().headers)
+        self.assertTrue(before == self.rows())
+
+    def test_bodyless_identity(self):
+        """HS45A-R04. Reject the first nonempty chunk before lookup, even without Content-Length."""
+        self.start()
+        before = self.rows()
+        with patch.object(self.auth.service, "lookup", wraps=self.auth.service.lookup) as lookup:
+            response = self.client.request("GET", "/auth/me", content=b"{}")
+            self.assertEqual(response.status_code, 422)
+            self.assertEqual(response.json(), {"detail": "Invalid input"})
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertNotIn("set-cookie", response.headers)
+            scope = {
+                "type": "http", "scheme": "http", "path": "/auth/me", "method": "GET",
+                "query_string": b"", "headers": [(b"host", b"localhost:5173")],
+            }
+            receive = AsyncMock(side_effect=[
+                {"type": "http.request", "body": b"", "more_body": True},
+                {"type": "http.request", "body": b"x", "more_body": True},
+            ])
+            send = AsyncMock()
+            self.client.portal.call(app, scope, receive, send)
+            self.assertEqual(receive.await_count, 2)
+            self.assertEqual(send.await_args_list[0].args[0]["status"], 422)
+            lookup.assert_not_called()
+        self.assertEqual(self.me().status_code, 200)
         self.assertTrue(before == self.rows())
 
     def test_production_cookie_and_clear(self):
@@ -236,6 +334,37 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         })
         self.assertNotIn("access-control-allow-origin", result.headers)
 
+    def test_authentication_routing_errors(self):
+        """HS45A-R03. Include errors produced outside the route handler."""
+        for method, path, status in ROUTING_ERRORS:
+            with self.subTest(method=method, path=path):
+                result = self.client.request(method, "/auth/" + path, headers=HEADERS, follow_redirects=False)
+                self.assertEqual(result.status_code, status)
+                self.assertEqual(result.headers.get("cache-control"), "no-store")
+                self.assertEqual(set(result.json()), {"detail"})
+                for name in ("location", "set-cookie", "access-control-allow-origin"):
+                    self.assertNotIn(name, result.headers)
+        self.assertEqual(self.client.get("/health", follow_redirects=False).status_code, 200)
+
+    def test_ambiguous_browser_credentials(self):
+        """HS45A-R09. Never select one of two credentials or competing admission headers."""
+        proof = self.start()
+        before = self.rows()
+        pair = f"{COOKIE}={self.client.cookies[COOKIE]}"
+        for value in (f"{pair}; {pair}", f"{COOKIE}=broken; {pair}"):
+            self.assertEqual(self.me(Cookie=value).status_code, 401)
+            for path, data in (("login", self.data), ("logout", {}), ("logout-all", {"current_password": PASSWORD})):
+                response = self.post(path, data, proof, Cookie=value)
+                self.assertEqual(response.status_code, 401)
+                self.assertNotIn("set-cookie", response.headers)
+        headers = HEADERS | {"Host": "localhost:5173", "Content-Type": "application/json", "X-CSRF-Token": proof}
+        for name, value in headers.items():
+            with self.subTest(header=name):
+                result = self.client.post("/auth/logout", content=b"{}", headers=[*headers.items(), (name, value)])
+                self.assertEqual(result.status_code, 403)
+                self.assertNotIn("set-cookie", result.headers)
+        self.assertTrue(before == self.rows())
+
     def test_redacted_strict_validation_and_openapi(self):
         proof = self.start()
         secret = self.client.cookies[COOKIE]
@@ -271,12 +400,69 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
             self.start()
 
     def test_address_and_confirmation_limits(self):
-        proof = self.start()
-        for _ in range(5):
-            self.assertEqual(self.post("logout-all", {"current_password": PASSWORD + "!"}, proof).status_code, 401)
-        self.assertEqual(self.post("logout-all", {"current_password": PASSWORD}, proof).status_code, 429)
-        with patch.object(self.auth.throttle, "limits", Limits(requests=1)):
-            self.assertEqual(self.post(**{"X-Forwarded-For": "192.0.2.1"}).status_code, 429)
+        """HS45A-R12. All devices share a confirmation bucket, separate from login."""
+        now = 0
+        with patch.object(self.auth.throttle, "clock", lambda: now):
+            first = self.start()
+            cookie = f"{COOKIE}={self.client.cookies[COOKIE]}"
+            self.client.cookies.clear()
+            second = self.start()
+            for i in range(5):
+                result = self.post("logout-all", {"current_password": PASSWORD + "!"},
+                                   second if i % 2 else first, **({} if i % 2 else {"Cookie": cookie}))
+                self.assertEqual(result.status_code, 401)
+            data = {"current_password": PASSWORD}
+            self.assertEqual(self.post("logout-all", data, second).status_code, 429)
+            self.assertEqual(self.post("logout-all", data, first, Cookie=cookie).status_code, 429)
+            self.start()
+            now = 30
+            self.assertEqual(self.post("logout-all", data, first, Cookie=cookie).status_code, 204)
+            self.assertFalse(self.auth.throttle._accounts)
+            with patch.object(self.auth.throttle, "limits", Limits(requests=1)):
+                self.assertEqual(self.post(**{"X-Forwarded-For": "192.0.2.1"}).status_code, 429)
+
+    def test_confirmation_peer_admission(self):
+        """HS45A-R02. Reserve before lookup, charge outages once, never as a bad password."""
+        now = 0
+        service = self.auth.service
+        throttle = self.auth.throttle
+
+        def confirm(token):
+            return self.post("logout-all", {"current_password": PASSWORD}, token)
+
+        with patch.object(throttle, "clock", lambda: now), patch.object(throttle, "limits", Limits(requests=4)):
+            proof = self.start()
+            self.assertEqual(confirm("invalid").status_code, 403)
+            with patch.object(service, "lookup", return_value=None):
+                self.assertEqual(confirm(proof).status_code, 401)
+            with patch.object(service, "lookup", side_effect=credentials.CredentialsUnavailable()):
+                self.assertEqual(confirm(proof).status_code, 503)
+            with patch.object(sessions, "_verify_password", side_effect=credentials.CredentialsUnavailable()):
+                self.assertEqual(confirm(proof).status_code, 503)
+            dialect = self.engine.sync_engine.dialect
+            commit = dialect.do_commit
+            calls = 0
+
+            def fail_revocation(conn):
+                nonlocal calls
+                calls += 1
+                if calls == 3:
+                    raise RuntimeError("synthetic commit failure")
+                commit(conn)
+
+            with patch.object(dialect, "do_commit", fail_revocation):
+                self.assertEqual(confirm(proof).status_code, 503)
+            self.assertEqual(calls, 3)
+            self.assertFalse(throttle._accounts)
+            self.assertIsNone(self.rows()[0].revoked_at)
+            with patch.object(service, "lookup", wraps=service.lookup) as lookup:
+                denied = confirm(proof)
+                self.assertEqual(denied.status_code, 429)
+                self.assertEqual(denied.headers["retry-after"], "60")
+                lookup.assert_not_called()
+            self.assertEqual(self.post().status_code, 429)
+            now = 60
+            self.assertEqual(confirm(proof).status_code, 204)
 
     def test_native_operational_failure_and_mismatch(self):
         native = low_level.lib
@@ -303,11 +489,19 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         self.assertNotIn("set-cookie", response.headers)
         self.assertFalse(self.rows() or self.auth.throttle._accounts)
         proof = self.start()
+        secret = self.client.cookies[COOKIE]
         with patch.object(self.auth.service, "lookup", side_effect=credentials.CredentialsUnavailable()):
             self.assertEqual(self.me().status_code, 503)
             result = self.post("logout", {}, proof)
             self.assertEqual(result.status_code, 503)
             self.assertIn("Max-Age=0", result.headers["set-cookie"])
+        with patch.object(self.auth.service, "logout", side_effect=credentials.CredentialsUnavailable()) as revoke:
+            self.assertEqual(self.post("logout", {}, "invalid", Cookie=f"{COOKIE}={secret}").status_code, 403)
+            revoke.assert_not_called()
+            result = self.post("logout", {}, proof, Cookie=f"{COOKIE}={secret}")
+            self.assertEqual(result.status_code, 503)
+            self.assertIn("Max-Age=0", result.headers["set-cookie"])
+            self.assertEqual(revoke.await_count, 1)
         self.assertIsNone(self.rows()[0].revoked_at)
 
     def test_commit_failure_and_lost_acknowledgement(self):
@@ -387,10 +581,36 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         self.assertFalse(self.rows() or self.events() or self.auth.throttle._accounts)
         self.start()
 
+    def test_projection_failure_after_replacement(self):
+        """HS45A-R05. A committed issuance must not be retried or delivered on projection failure."""
+        self.start()
+        self.update(password_hash=self.old)
+        with (patch("app.authentication.http.navigation", side_effect=TimeoutError()),
+              patch.object(sessions._IssuedSession, "take_secret_for_transport") as deliver):
+            result = self.post()
+            deliver.assert_not_called()
+        self.assertEqual(result.status_code, 503)
+        self.assertEqual(result.json(), {"detail": "Authentication unavailable"})
+        self.assertNotIn("set-cookie", result.headers)
+        self.assertEqual([r.revocation_reason for r in self.rows()], ["REPLACEMENT", None])
+        self.assertCountEqual([e.event_type for e in self.events()], ["LOGIN", "LOGIN", "SESSION_REVOKE", "REHASH"])
+        self.assertTrue(self.state().password_hash != self.old)
+        self.assertEqual(self.me().status_code, 401)
+        self.start()
+
     def test_vite_proxy(self):
         conn = http.client.HTTPConnection("frontend", 5173, timeout=8)
         self.addCleanup(conn.close)
         headers = HEADERS | {"Host": "localhost:5173", "Content-Type": "application/json"}
+        for method, path, status in ROUTING_ERRORS:
+            with self.subTest(method=method, path=path):
+                conn.request(method, "/api/auth/" + path, headers=headers)
+                error = conn.getresponse()
+                error.read()
+                self.assertEqual(error.status, status)
+                self.assertEqual(error.getheader("cache-control"), "no-store")
+                for name in ("Location", "Set-Cookie", "Access-Control-Allow-Origin"):
+                    self.assertIsNone(error.getheader(name))
         conn.request("GET", "/api/health", headers=headers)
         self.assertEqual(json.load(conn.getresponse()), {"backend": "ok", "database": "ok"})
         conn.request("POST", "/api/auth/login", json.dumps(self.data), headers)

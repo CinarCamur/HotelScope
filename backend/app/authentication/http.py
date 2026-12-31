@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .browser import (
     Browser, Confirmation, Empty, Forbidden, InvalidInput, Login, body, csrf, require_csrf,
+    require_empty_body,
 )
 from .credentials import InvalidCredentials, normalize_email
 from .navigation import navigation
@@ -29,6 +32,7 @@ async def authentication(app):
     app.state.authentication = None
     browser = Browser.configured()
     limits = Limits.configured()
+    app.state.auth_browser = browser
     try:
         async with AsyncExitStack() as stack:
             if browser:
@@ -41,7 +45,29 @@ async def authentication(app):
             yield
     finally:
         app.state.authentication = None
+        app.state.auth_browser = None
         await drain_workers()
+
+
+class AuthenticationResponses:
+    """Cover routing errors as well as matched handlers, without buffering request bodies."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http" or not (scope["path"] == "/auth" or scope["path"].startswith("/auth/")):
+            return await self.app(scope, receive, send)
+
+        async def no_store(message: Message):
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        # A slash redirect would replay POST outside the stripped /api prefix.
+        if scope["path"].endswith("/"):
+            return await JSONResponse({"detail": "Not Found"}, 404)(scope, receive, no_store)
+        await self.app(scope, receive, no_store)
 
 
 class AuthenticationRoute(APIRoute):
@@ -65,16 +91,20 @@ class AuthenticationRoute(APIRoute):
                 # Fail closed on storage, worker and projection errors, even
                 # after commit. Cancellation propagates without a response.
                 response = JSONResponse({"detail": "Authentication unavailable"}, 503)
-            response.headers["Cache-Control"] = "no-store"
             return response
 
         return protected
 
 
-async def _admit(request: Request) -> Authentication:
+def _ready(request: Request) -> Authentication:
     auth = request.app.state.authentication
     if not auth:
         raise CredentialsUnavailable()
+    return auth
+
+
+async def _admit(request: Request) -> Authentication:
+    auth = _ready(request)
     auth.browser.check(request)
     return auth
 
@@ -113,6 +143,7 @@ async def login(request: Request, auth: Authentication = Depends(_admit)):
 
 @router.get("/me")
 async def me(request: Request, auth: Authentication = Depends(_admit)):
+    await require_empty_body(request)
     secret = auth.browser.read(request)
     identity = await auth.service.lookup(secret)
     if identity is None:
@@ -121,18 +152,25 @@ async def me(request: Request, auth: Authentication = Depends(_admit)):
 
 
 @router.post("/logout", status_code=204)
-async def logout(request: Request, auth: Authentication = Depends(_admit)):
+async def logout(request: Request):
+    # Local cleanup needs a trusted origin and cookie scope even if startup
+    # could not initialize the credential service.
+    browser = request.app.state.auth_browser
+    if browser is None:
+        raise CredentialsUnavailable()
+    browser.check(request)
     await body(request, Empty)
-    secret = auth.browser.read(request)
+    secret = browser.read(request)
     try:
-        if await auth.service.lookup(secret) is not None:
+        service = _ready(request).service
+        if await service.lookup(secret) is not None:
             require_csrf(request, secret)
-            await auth.service.logout(secret)
+            await service.logout(secret)
     except CredentialsUnavailable:
         response = JSONResponse({"detail": "Authentication unavailable"}, 503)
     else:
         response = Response(status_code=204)
-    auth.browser.cookie(response)
+    browser.cookie(response)
     return response
 
 
@@ -140,11 +178,18 @@ async def logout(request: Request, auth: Authentication = Depends(_admit)):
 async def logout_all(request: Request, auth: Authentication = Depends(_admit)):
     data = await body(request, Confirmation)
     secret = auth.browser.read(request)
-    identity = await auth.service.lookup(secret)
-    if identity is None:
+    if _digest(secret) is None:
         raise InvalidCredentials()
-    require_csrf(request, secret)
-    auth.throttle.request(_address(request))
+    address = _address(request)
+    stamp = auth.throttle.request(address)
+    try:
+        identity = await auth.service.lookup(secret)
+        if identity is None:
+            raise InvalidCredentials()
+        require_csrf(request, secret)
+    except (InvalidCredentials, Forbidden):
+        auth.throttle.discard_request(address, stamp)
+        raise
     with auth.throttle.attempt(f"confirm:{identity.current_user_id()}"):
         await auth.service.logout_all(secret, current_password=data.current_password.get_secret_value())
     response = Response(status_code=204)

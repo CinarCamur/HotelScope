@@ -95,6 +95,7 @@ class PasswordTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PASSWORD, repr(failure.exception))
 
     async def test_bounded_workers_cancellation_and_responsive_loop(self):
+        """HS45A-R11. Shutdown waits for cancelled jobs and permits a fresh pool."""
         loop = asyncio.get_running_loop()
         ready = asyncio.Event()
         release = threading.Event()
@@ -112,6 +113,7 @@ class PasswordTests(unittest.IsolatedAsyncioTestCase):
             return "synthetic"
 
         with patch.object(PasswordHasher, "hash", blocked), patch.object(p, "_verify", blocked):
+            draining = None
             jobs = [asyncio.create_task(
                 p.hash_password(PASSWORD) if i % 2 else p._verify_password(PASSWORD, None, SecretStr(""))
             ) for i in range(10)]
@@ -123,11 +125,20 @@ class PasswordTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(p.CredentialsUnavailable):
                     await p.hash_password(PASSWORD)
                 self.assertEqual(entered, 2)
+                draining = asyncio.create_task(p.drain_workers())
+                await asyncio.sleep(0)
+                self.assertIsNone(p._POOL)
+                self.assertFalse(draining.done())
             finally:
                 release.set()
                 results = await asyncio.gather(*jobs, return_exceptions=True)
+                if draining:
+                    await asyncio.wait_for(draining, 5)
             self.assertEqual(sum(isinstance(r, asyncio.CancelledError) for r in results), 2)
             self.assertEqual(sum(isinstance(r, Exception) for r in results), 0)
+            self.assertEqual(entered, 10)
+        self.assertIsNone(p._POOL)
+        self.assertTrue(p._supported((await p.hash_password(PASSWORD)).get_secret_value()))
 
     def test_identifier_syntax_without_provider_rewrites(self):
         address = "İnfo.Desk+alias@Example.invalid"

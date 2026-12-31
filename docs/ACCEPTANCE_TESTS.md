@@ -12,6 +12,8 @@ Milestone 4.4B added 25 [session service checks](INTEGRITY_TESTS.md#session-chec
 
 Milestone 4.4C.1 adds HS44C-R01 through HS44C-R03 for credential error classification, inventory consistency and the installed PostgreSQL interface. See the [current inventory](INTEGRITY_TESTS.md#automated-inventory) and [regression backlog](INTEGRITY_TESTS.md#review-regression-backlog). Milestone 4.5A adds [HTTP and proxy checks](INTEGRITY_TESTS.md#http-checks) and opposite-switch and logout-all acknowledgement regressions. Protected business requests and React workflows remain planned.
 
+Milestone 4.5A.1 adds eight distinct [regression tests](INTEGRITY_TESTS.md#http-checks) and extends existing browser, proxy and worker checks. The inventory is 460 discovery methods, 27 opt-in methods and six frontend health tests, totaling 493. The authentication tests use synthetic sessions and disposable PostgreSQL. Business transaction rechecks remain assigned to 4.5B.
+
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the
 timeline and [isolated run instructions](INTEGRITY_TESTS.md) for reproduction.

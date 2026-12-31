@@ -10,6 +10,8 @@ HotelScope includes a React connection status page, FastAPI health endpoint, Pos
 
 **Milestone 4.5A adds [HTTP authentication](docs/AUTHENTICATION.md#http-contract).** With released `d8b74f213ea6` and the restricted auth password, explicitly set `AUTH_PROFILE=loopback` and `AUTH_ORIGIN=http://localhost:5173` in private development configuration to enable the four endpoints on a private machine. Match the actual frontend port and hostname. Rebuild and recreate the backend and frontend when ready to apply the server and proxy settings. Without an origin the default production profile keeps authentication unavailable. Read [deployment and limits](docs/AUTHENTICATION.md#deployment-and-limits) before configuring another origin. No new dependencies, grants, migrations or seeded accounts. Use [isolated HTTP tests](docs/INTEGRITY_TESTS.md#http-checks) for verification. The React page still shows connection health only.
 
+**Milestone 4.5A.1** tightens the [browser contract](docs/AUTHENTICATION.md#http-contract). Omit explicit default ports (`:80` for HTTP and `:443` for HTTPS) from `AUTH_ORIGIN`. Use the exact endpoint paths without trailing slashes and send no body with GET me. The existing loopback example needs no changes. No migration or new dependency is required.
+
 ## Prerequisites
 
 Use Docker Desktop with Linux containers on Windows or macOS (Intel or Apple Silicon). Use Docker Engine **25.0+** for the [health check start interval](https://docs.docker.com/reference/dockerfile/#healthcheck) and Docker Compose **2.20.2+**. Check with `docker version` and `docker compose version`. No host Python, Node.js or database installation is needed.

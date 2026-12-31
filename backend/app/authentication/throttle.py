@@ -80,7 +80,8 @@ class Throttle:
             table[key] = factory()
         return table[key]
 
-    def request(self, address: str):
+    def request(self, address: str) -> float:
+        """Charge immediately. Only a conclusively ineligible confirmation can refund it."""
         with self._lock:
             now = self.clock()
             times = self._admit(self._addresses, address, deque, now)
@@ -89,6 +90,17 @@ class Throttle:
             if len(times) >= self.limits.requests:
                 raise Throttled(times[0] + 60 - now)
             times.append(now)
+            return now
+
+    def discard_request(self, address: str, stamp: float):
+        with self._lock:
+            times = self._addresses.get(address)
+            # A slow lookup may outlive the window or even the bucket. Equal
+            # timestamps expire together, so removing one preserves the count.
+            if times and stamp in times:
+                times.remove(stamp)
+                if not times:
+                    del self._addresses[address]
 
     @contextmanager
     def attempt(self, identifier: str):
