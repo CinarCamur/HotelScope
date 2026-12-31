@@ -11,7 +11,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import sqlalchemy as sa
-from argon2 import PasswordHasher
+from argon2 import PasswordHasher, low_level
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.authentication import credentials as c
@@ -242,6 +242,70 @@ class SessionServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.invalid(second)
         self.assertEqual([r.revocation_reason for r in self.rows()], ["LOGOUT_ALL"] * 2)
         self.assertEqual([e.event_type for e in self.events()], ["LOGIN", "LOGIN", "LOGOUT_ALL"])
+
+    async def test_native_verification_failure_classification(self):
+        """HS44C-R01. Exercise the binding's own exception mapping without exhausting memory."""
+        secret = await self.issue()
+        verify = self.service._credentials.verify
+        missing = f"{uuid4()}@example.invalid"
+
+        async def rejected(operation, expected):
+            before = self.state(), self.rows(), self.events()
+            with self.assertRaises((c.InvalidCredentials, p.CredentialsUnavailable)) as failure:
+                await operation
+            self.assertIsNone(failure.exception.__cause__)
+            self.assertIsNone(failure.exception.__context__)
+            self.assertTrue(before == (self.state(), self.rows(), self.events()))
+            self.assertEqual(self.engine.pool.checkedout(), 0)
+            self.assertIs(type(failure.exception), expected)
+            self.assertEqual(str(failure.exception), str(expected()))
+
+        for address in (self.email, missing):
+            for operation in (verify, self.service.login):
+                await rejected(operation(email=address, password=PASSWORD + "!"), c.InvalidCredentials)
+        await rejected(self.service.logout_all(secret, current_password=PASSWORD + "!"), c.InvalidCredentials)
+
+        native = low_level.lib
+        for encoding, stored in (("unsupported", "legacy"), ("supported", self.old)):
+            self.update(password_hash=stored)
+            paths = [
+                ("verify", lambda: verify(email=self.email, password=PASSWORD)),
+                ("login", self.login),
+                ("logout_all", lambda: self.logout_all(secret)),
+            ]
+            if encoding == "supported":
+                paths.extend([
+                    ("unknown verify", lambda: verify(email=missing, password=PASSWORD)),
+                    ("unknown login", lambda: self.service.login(email=missing, password=PASSWORD)),
+                ])
+            for name, operation in paths:
+                if encoding == "unsupported":
+                    await rejected(operation(), c.InvalidCredentials)
+                for status, expected in (
+                    (native.ARGON2_VERIFY_MISMATCH, c.InvalidCredentials),
+                    (native.ARGON2_MEMORY_ALLOCATION_ERROR, p.CredentialsUnavailable),
+                ):
+                    with self.subTest(encoding=encoding, path=name, status=status):
+                        with patch.object(low_level, "lib", wraps=native) as binding:
+                            binding.ARGON2_OK = native.ARGON2_OK
+                            binding.ARGON2_VERIFY_MISMATCH = native.ARGON2_VERIFY_MISMATCH
+                            binding.argon2_verify.return_value = status
+                            await rejected(operation(), expected)
+                            self.assertEqual(binding.argon2_verify.call_count, 1)
+
+        # Every admission slot must be available again after the failed jobs.
+        acquired = 0
+        try:
+            for _ in range(10):
+                self.assertTrue(p._CAPACITY.acquire(blocking=False))
+                acquired += 1
+        finally:
+            for _ in range(acquired):
+                p._CAPACITY.release()
+        self.assertEqual((await verify(email=self.email, password=PASSWORD)).user_id, self.subject)
+        fresh = await self.issue()
+        await self.logout_all(secret)
+        self.assertIsNone(await self.service.lookup(fresh))
 
     async def test_issue_then_rehash_same_evidence_and_request(self):
         self.update(password_hash=self.old)

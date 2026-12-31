@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 
 from argon2 import PasswordHasher, Type
-from argon2.exceptions import InvalidHashError, VerificationError
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from pydantic import SecretStr
 
 
@@ -121,10 +121,11 @@ class _Match:
 
 def _verify(value: str, encoded: str, dummy: str, upgrade: bool) -> _Match | None:
     valid = _supported(encoded)
+    # Other verification errors (including dummy work) are sanitized by _work.
     try:
         if not _HASHER.verify(encoded if valid else dummy, value) or not valid:
             return None
-    except (InvalidHashError, VerificationError):
+    except (InvalidHashError, VerifyMismatchError):
         return None
     if upgrade and _HASHER.check_needs_rehash(encoded):
         return _Match(_hash(value))

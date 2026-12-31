@@ -17,6 +17,9 @@ x-client: &client
     - ./backend/alembic:/app/alembic:ro
     - ./backend/alembic.ini:/app/alembic.ini:ro
     - ./backend/provision.py:/app/provision.py:ro
+    - ./docs/AUTHENTICATION.md:/app/docs/AUTHENTICATION.md:ro
+    - ./docs/INTEGRITY_TESTS.md:/app/docs/INTEGRITY_TESTS.md:ro
+    - ./frontend/tests/health.test.mjs:/app/frontend/tests/health.test.mjs:ro
 
 services:
   integrity-db:
