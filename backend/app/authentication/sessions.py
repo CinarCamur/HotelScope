@@ -66,6 +66,12 @@ class SessionService:
         self._sessions = credentials._sessions
 
     @_credential_errors
+    async def login_identifier(self, email: str) -> str:
+        """Match uq_users_email_ci exactly, including database locale, before hashing."""
+        async with self._sessions.begin() as session:
+            return await session.scalar(text("SELECT lower(CAST(:email AS text))"), {"email": email})
+
+    @_credential_errors
     async def login(
         self, *, email: str, password: str, previous_secret: str | None = None,
     ) -> _IssuedSession:

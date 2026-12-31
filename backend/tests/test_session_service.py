@@ -26,8 +26,7 @@ from tests.isolated import RUN_ID, check_server, check_url, verified_engine
 PASSWORD = "Synthetic lantern ferry 44B"
 
 
-@unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
-class SessionServiceTests(unittest.IsolatedAsyncioTestCase):
+class SessionFixtures:
     @classmethod
     def setUpClass(cls):
         role = "hotelscope_migrator"
@@ -105,6 +104,9 @@ class SessionServiceTests(unittest.IsolatedAsyncioTestCase):
         finally:
             sa.event.remove(engine, name, callback)
 
+
+@unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
+class SessionServiceTests(SessionFixtures, unittest.IsolatedAsyncioTestCase):
     async def test_restricted_login_digest_only_and_passive_identity(self):
         calls = []
 
@@ -374,6 +376,65 @@ class SessionServiceTests(unittest.IsolatedAsyncioTestCase):
                                 and all(set(locks) & (pids | {blocker}) for _, locks in waiting)):
                             return
                     await asyncio.sleep(0.01)
+
+    async def test_opposite_account_replacements(self):
+        """HS44C-R05. Both contenders must wait on the smaller UUID first."""
+        other, address = self.account()
+        unrelated = await self.issue()
+        first = await self.issue()
+        second = (await self.service.login(email=address, password=PASSWORD)).take_secret_for_transport()
+        with self.contenders() as pids:
+            with self.owner.begin() as conn:
+                pid = conn.exec_driver_sql("SELECT pg_backend_pid() FROM users WHERE id=%s FOR UPDATE",
+                                           (min(self.subject, other),)).scalar_one()
+                jobs = asyncio.gather(self.login(second), self.service.login(
+                    email=address, password=PASSWORD, previous_secret=first,
+                ))
+                await self.wait_blocked(pid, pids, count=2)
+                # Neither waiter should have acquired the larger user row.
+                conn.exec_driver_sql("SELECT id FROM users WHERE id=%s FOR UPDATE NOWAIT",
+                                     (max(self.subject, other),))
+            new = await jobs
+        for issued in new:
+            self.assertEqual(await self.service.lookup(issued.take_secret_for_transport()), issued.identity)
+        self.assertIsNone(await self.service.lookup(first))
+        self.assertIsNone(await self.service.lookup(second))
+        self.assertEqual(principal_id(await self.service.lookup(unrelated)), self.subject)
+        with self.owner.connect() as conn:
+            pairs = conn.exec_driver_sql("""
+                SELECT r.subject_user_id,l.subject_user_id FROM auth_events r
+                JOIN auth_events l USING (request_id)
+                WHERE r.reason_code='REPLACEMENT' AND l.event_type='LOGIN'
+                  AND r.subject_user_id IN (%s,%s)
+            """, (self.subject, other)).all()
+        self.assertCountEqual(pairs, [(self.subject, other), (other, self.subject)])
+
+    async def test_lost_logout_all_acknowledgement(self):
+        """HS44C-R08. No replay even though all revocations committed."""
+        first, second = await self.issue(), await self.issue()
+        dialect = self.engine.sync_engine.dialect
+        commit = dialect.do_commit
+        calls = 0
+
+        def lost(connection):
+            nonlocal calls
+            commit(connection)
+            calls += 1
+            if calls == 2:
+                raise RuntimeError(PASSWORD)
+
+        with patch.object(dialect, "do_commit", lost), self.assertRaises(p.CredentialsUnavailable) as exc:
+            await self.logout_all(first)
+        self.assertEqual(calls, 2)
+        self.assertIsNone(exc.exception.__context__)
+        self.assertEqual(self.engine.pool.checkedout(), 0)
+        self.assertEqual([e.event_type for e in self.events()], ["LOGIN", "LOGIN", "LOGOUT_ALL"])
+        self.assertEqual([row.revocation_reason for row in self.rows()], ["LOGOUT_ALL"] * 2)
+        for secret in (first, second):
+            self.assertIsNone(await self.service.lookup(secret))
+        with self.assertRaises(c.InvalidCredentials):
+            await self.service.login(email=self.email, password=PASSWORD + "!")
+        await self.login()
 
     async def test_six_competing_logins_evict_oldest(self):
         barrier = asyncio.Barrier(6)

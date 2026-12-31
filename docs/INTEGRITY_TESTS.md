@@ -7,7 +7,7 @@ Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all [discoverable tests](#automated-inventory), including two [review contract checks](../backend/tests/test_review_contracts.py), 26 [session service checks](#session-checks), 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all [discoverable tests](#automated-inventory), including two [review contract checks](../backend/tests/test_review_contracts.py), 21 [browser and HTTP checks](#http-checks), 28 [session service checks](#session-checks), 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -38,14 +38,14 @@ Count each Python test method and each [frontend health test](../frontend/tests/
 
 | Group | Tests | Coverage |
 | --- | ---: | --- |
-| Isolated | 330 | Skipped without the integrity marker |
+| Isolated | 348 | Skipped without the integrity marker |
 | Health | 5 | Backend health checks |
-| Offline | 94 | No database required |
-| Discovery | 429 | Isolated, health and offline |
+| Offline | 99 | No database required |
+| Discovery | 452 | Isolated, health and offline |
 | Opt-in | 27 | Eight historical, eleven v1.4, four session migration and four logical recovery tests |
-| Python | 456 | Discovery and opt-in across thirteen projects |
+| Python | 479 | Discovery and opt-in across thirteen projects |
 | Frontend | 6 | Node health tests |
-| Total | 462 | Distinct Python and frontend tests |
+| Total | 485 | Distinct Python and frontend tests |
 
 Milestone 4.4C.1 adds three isolated checks. [HS44C-R01](../backend/tests/test_session_service.py) injects Argon2 mismatch and allocation statuses through the binding for real and dummy verification. It checks sanitized outcomes, committed state, all ten worker slots, pool reuse and subsequent authentication.
 
@@ -77,6 +77,8 @@ try {
     docker compose @compose build test
     if ($LASTEXITCODE) { throw "Test build failed" }
     if ($suite -eq 'backend') {
+        docker compose @compose build frontend
+        if ($LASTEXITCODE) { throw "Proxy build failed" }
         docker compose @compose run --rm -T test
     } else {
         docker compose @compose run --rm -T provision
@@ -108,6 +110,7 @@ try {
 } finally {
     docker compose @compose down
     if ($archive) { Remove-Item -LiteralPath $archive }
+    if ($suite -eq 'backend') { docker image rm "$project-frontend" }
     docker image rm "$project-runner"
     Remove-Item Env:INTEGRITY_ID, Env:INTEGRITY_ADMIN_PASSWORD, Env:INTEGRITY_APP_PASSWORD, Env:INTEGRITY_MIGRATION_PASSWORD, Env:INTEGRITY_AUTH_PASSWORD, Env:INTEGRITY_OPERATOR_PASSWORD
 }
@@ -131,10 +134,11 @@ try {
         docker compose --env-file .env.example -p "$project" -f compose.integrity.yaml "$@"
     }
     archive=''
-    trap 'integrity_compose down; docker image rm "$project-runner"; if [ -n "$archive" ]; then rm -f "$archive"; fi' EXIT
+    trap 'integrity_compose down; if [ "$suite" = backend ]; then docker image rm "$project-frontend"; fi; docker image rm "$project-runner"; if [ -n "$archive" ]; then rm -f "$archive"; fi' EXIT
     integrity_compose config --quiet
     integrity_compose build test
     if [ "$suite" = backend ]; then
+        integrity_compose build frontend
         integrity_compose run --rm -T test
     else
         integrity_compose run --rm -T provision
@@ -203,13 +207,17 @@ To reproduce the [password measurements](AUTHENTICATION.md#internal-credential-s
 
 ### Session checks
 
-The session service suite includes four [offline checks](../backend/tests/test_session_secrets.py) and 22 [isolated service tests](../backend/tests/test_session_service.py), including HS44C-R01. For focused verification append `python -m unittest -v tests.test_session_secrets tests.test_session_service` to the backend run command. The tests use the restricted pool and an independent guarded migrator to inspect committed sessions, timestamps, verifiers and events. They observe blocked PostgreSQL backends during six competing logins, credential changes and logout races. A conflicting event-table lock forces evidence failure without DDL. Injected failures distinguish rollback from loss of acknowledgement after a real commit. The latter leaves a committed row with no returned secret.
+The session service suite includes four [offline checks](../backend/tests/test_session_secrets.py) and 24 [isolated service tests](../backend/tests/test_session_service.py), including HS44C-R01. For focused verification append `python -m unittest -v tests.test_session_secrets tests.test_session_service` to the backend run command. The tests use the restricted pool and an independent guarded migrator to inspect committed sessions, timestamps, verifiers and events. They observe blocked PostgreSQL backends during six competing logins, credential changes and logout races. A conflicting event-table lock forces evidence failure without DDL. Injected failures distinguish rollback from loss of acknowledgement after a real commit. The latter leaves a committed row with no returned secret.
 
 The [database contract](AUTHENTICATION.md#session-database-interface) runs under the actual application and authentication logins. Use the backend block with `python -m unittest -v tests.test_session_functions` after the test service for a focused run. A guarded migrator arranges synthetic lifetimes and competing account changes. Tests observe the exact blocked backend via `pg_blocking_pids`, including expiry while waiting. Equality uses the same private window predicate as the live functions with fixed arguments. No runtime clock override exists. The simulated password change exercises the future transaction boundary only.
 
+### HTTP checks
+
+The backend block builds an isolated frontend too. It waits for the real Vite health proxy and a restricted backend after schema verification. Neither publishes a port. Keep the same build and cleanup for focused runs, appending `python -m unittest -v tests.test_browser tests.test_authentication_http` to the backend test invocation. The [offline checks](../backend/tests/test_browser.py) cover configuration and admission. The [HTTP suite](../backend/tests/test_authentication_http.py) uses FastAPI TestClient and one network test through Vite, including synthetic login, same-origin restoration, denial and logout. No new dependencies. To check the frontend separately before teardown, run `npm test`, `npm ls --all` and `npm run build` using the same Compose options with `run --rm --no-deps -T frontend`. Use `run --rm --no-deps -T test pip check` for backend dependencies.
+
 ### Review regression backlog
 
-HS44C-R04 through HS44C-R12 remain open for permanent coverage. The 4.4C review exercised R04, R05, R06 and R08 as temporary probes and checked the database primitives for R09 and R10. These probes do not count toward the [automated inventory](#automated-inventory). Use isolated storage and synthetic data for every scenario. See the [authentication delivery gates](AUTHENTICATION.md#delivery-and-acceptance).
+4.5A adds permanent R05 and R08 in the session service tests and R11 in the HTTP suite. R06 has driver-level commit rejection and lost acknowledgement coverage for replacement with rehash. The deferred database evidence rejection remains open. R04 and R07 retain their migration and recovery scope. R09 and R10 belong to 4.5B, R12 to password replacement. The 4.4C review exercised R04, R05, R06 and R08 as temporary probes and checked the database primitives for R09 and R10. These probes do not count toward the [automated inventory](#automated-inventory). Use isolated storage and synthetic data for every scenario. See the [authentication delivery gates](AUTHENTICATION.md#delivery-and-acceptance).
 
 #### Database and session follow-up
 

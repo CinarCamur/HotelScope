@@ -1,17 +1,18 @@
 # HotelScope authentication and identity
 
-**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity · Milestone 4.3 credentials · Milestone 4.4A session functions · Milestone 4.4B session services**
+**Milestone 4.1 decisions · Milestone 4.2A database implementation · Milestone 4.2B ORM parity · Milestone 4.3 credentials · Milestone 4.4A session functions · Milestone 4.4B session services · Milestone 4.5A HTTP authentication**
 
-This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migrations, restricted database primitives, ORM mappings, internal password and session services and their regression tests are implemented. Protected business integration, HTTP contracts and browser workflows remain planned. Examples of tuning values and operational procedures remain subject to verification.
+This is the authoritative record for authentication. The [project scope](../PROJECT.md#milestone-41-approved-scope) and [architecture](../ARCHITECTURE.md#milestone-41-authentication-design) link here. AUTH-D01–16 are approved. The migrations, restricted database primitives, ORM mappings, internal password and session services and their regression tests are implemented. Four browser authentication endpoints are implemented. Business integration, password changes, operator workflows and React screens remain planned. Examples of tuning values and operational procedures remain subject to verification.
 
 | Boundary | Status |
 | --- | --- |
 | Milestone 3 | [v1.3](DATABASE.md#v13-contract) at `b83c29e41f06`, restricted SQLAlchemy services, trusted synthetic principals, [internal acceptance evidence](ACCEPTANCE_TESTS.md), FastAPI health probe and React connection status |
 | Milestone 4.2A | [Database v1.4](DATABASE.md#v14-database-infrastructure) and [staged provisioning](../README.md#upgrade-to-v14). |
 | Milestone 4.2B | [SQLAlchemy mappings](../backend/app/models/authentication.py) and [isolated persistence checks](INTEGRITY_TESTS.md#authentication-migration-tests). |
-| Milestone 4.3 | [Internal credential service](#internal-credential-service) and [regression tests](INTEGRITY_TESTS.md#credential-checks). Browser sign-in and operator workflows remain planned. |
+| Milestone 4.3 | [Internal credential service](#internal-credential-service) and [regression tests](INTEGRITY_TESTS.md#credential-checks). Operator workflows remain planned. |
 | Milestone 4.4A | [Session database interface](#session-database-interface) and [PG17 regressions](INTEGRITY_TESTS.md#session-checks). |
-| Milestone 4.4B | [Internal session service](#internal-session-service) and [offline and isolated regressions](INTEGRITY_TESTS.md#session-checks). Business rechecks and browser authentication remain planned. |
+| Milestone 4.4B | [Internal session service](#internal-session-service) and [offline and isolated regressions](INTEGRITY_TESTS.md#session-checks). Business rechecks remain planned. |
+| Milestone 4.5A | [Browser authentication](#http-contract) and [HTTP tests](INTEGRITY_TESTS.md#http-checks). |
 | Milestone 5 | General business REST APIs, including hotel membership administration and external enforcement of the [permission matrix](PERMISSIONS.md) |
 
 **Reading guide**
@@ -23,7 +24,7 @@ This is the authoritative record for authentication. The [project scope](../PROJ
 
 ## High-level design
 
-React will submit credentials to FastAPI through the same-origin proxy. The backend will throttle attempts, verify Argon2id credentials through a restricted database path and commit a PostgreSQL session and security evidence before setting an HttpOnly cookie. The browser holds a random secret. PostgreSQL stores its digest and enforces a persistent, revocable lifetime through the application’s session checks.
+React will submit credentials to FastAPI through the same-origin proxy. The backend throttles attempts, verifies Argon2id credentials through a restricted database path and commits a PostgreSQL session and security evidence before setting an HttpOnly cookie. The browser holds a random secret. PostgreSQL stores its digest and enforces a persistent, revocable lifetime through the application’s session checks.
 
 FastAPI will translate a valid session into a global user UUID. Each business operation will resolve that user's current authority for the requested hotel inside its own transaction. A suspended user, expired session or unavailable authentication store cannot authorize a request. Recovery will require a trusted operator and single-use evidence. This fits the current React, FastAPI and PostgreSQL Compose deployment without another server. The health probe cannot establish authentication readiness.
 
@@ -110,11 +111,11 @@ Count Unicode code points after consistent NFC normalization. Preserve spaces, p
 
 Use a maintained Argon2id library with unique random salts, encoded parameters and bounded work off the async event loop. See the [measured configuration](#internal-credential-service). Cap concurrent hashes and bound input before hashing. See [OWASP password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html).
 
-Bound attempts by normalized identifier and trusted client address, including unknown accounts. Protect login, current-password checks, code issuance and redemption. Proposed demo starting limits are five failures per identifier in 15 minutes with progressive 30-second to 15-minute cooldowns and 30 login requests per minute per address. Bound key count, retention and concurrency. Avoid permanent attacker-triggered lockouts. Single-process memory limits reset on restart and cannot coordinate workers. Require shared enforcement before scaling. Never trust arbitrary forwarded client headers.
+Bound attempts by normalized identifier and trusted client address, including unknown accounts. Protect login, current-password checks, code issuance and redemption. The [demo defaults](#deployment-and-limits) are five failures per identifier in 15 minutes with progressive 30-second to 15-minute cooldowns and 30 login requests per minute per address. Bound key count, retention and concurrency. Avoid permanent attacker-triggered lockouts. Single-process memory limits reset on restart and cannot coordinate workers. Require shared enforcement before scaling. Never trust arbitrary forwarded client headers.
 
 ### Internal credential service
 
-Milestone 4.3 implements [password operations](../backend/app/authentication/passwords.py) and [global credential checks](../backend/app/authentication/credentials.py). All sixteen decisions above still apply. This is a library boundary. FastAPI does not yet open it or accept credentials.
+Milestone 4.3 implements [password operations](../backend/app/authentication/passwords.py) and [global credential checks](../backend/app/authentication/credentials.py). All sixteen decisions above still apply. This is a library boundary. FastAPI shares this service through the session adapter.
 
 **Setting a password.** Use `await hash_password(password)` on every future setting path. The backend accepts strict Unicode strings up to 512 input code points before NFC processing, enough for canonical decompositions of 128 characters. Reject strings that cannot be encoded as strict UTF-8, including lone surrogates. Count 15–128 code points after NFC. Spaces, tabs, case, punctuation and non-Latin characters remain significant. Reject blank choices and compare the entire normalized password against the versioned local set using a stripped, case-folded copy only. Never alter the value hashed after NFC. A rejection raises `PasswordRejected` with no input details. There is no composition or periodic expiry rule.
 
@@ -142,7 +143,7 @@ These measurements support the demo starting point on this host. Native Apple Si
 
 **Verification failures.** Standalone verification, login and logout-all return the same `InvalidCredentials` error for a password mismatch or an unsupported stored encoding under normal processing. Operational errors such as Argon2 memory allocation failure raise `CredentialsUnavailable`, including during dummy verification. Never count an operational failure as a bad password.
 
-**Limit of proof.** A check without rehash observes committed state at the second lookup. It cannot lock the user through the current read-only function. Even a committed upgrade cannot guarantee future eligibility. Never use the returned UUID alone to issue a session. The [session service](#internal-session-service) retains the original evidence privately through issuance. Separate denial recording, request throttling, HTTP protections and operator workflows remain planned.
+**Limit of proof.** A check without rehash observes committed state at the second lookup. It cannot lock the user through the current read-only function. Even a committed upgrade cannot guarantee future eligibility. Never use the returned UUID alone to issue a session. The [session service](#internal-session-service) retains the original evidence privately through issuance. Separate denial recording and operator workflows remain planned.
 
 ## Sessions and concurrency
 
@@ -187,25 +188,25 @@ For operations involving multiple record classes, preserve user-before-hotel ord
 
 ### Internal session service
 
-Milestone 4.4B implements [SessionService](../backend/app/authentication/sessions.py) for trusted backend callers. Open `session_service()` once per application lifespan as an async context manager. If a [credential service](#internal-credential-service) is already open, construct `SessionService(credentials)` within its lifetime to share the restricted pool and dummy verifier. Each operation owns its transactions and uses a fresh AsyncSession per transaction. No FastAPI dependency, route, cookie or browser login is installed.
+Milestone 4.4B implements [SessionService](../backend/app/authentication/sessions.py) for trusted backend callers. Open `session_service()` once per application lifespan as an async context manager. If a [credential service](#internal-credential-service) is already open, construct `SessionService(credentials)` within its lifetime to share the restricted pool and dummy verifier. Each operation owns its transactions and uses a fresh AsyncSession per transaction. The [HTTP adapter](../backend/app/authentication/http.py) owns the FastAPI integration.
 
 | Async call | Result and caller responsibility |
 | --- | --- |
 | `login(email=..., password=..., previous_secret=None)` | Returns a committed issuance with a request-local `identity`. Pass the previous bearer when present, even across account switches. A malformed value fails closed. A well-formed expired or unknown value replaces nothing. |
 | `lookup(secret)` | Returns the session identity or `None`. This passive check never renews a deadline. |
 | `touch(secret)` | Returns true for a live renewal. Invoke separately after meaningful authorized interaction, outside business locks. Never call for polling, health checks or passive restoration. |
-| `logout(secret)` | Returns no status distinguishing a revocation from an absent, malformed, unknown, expired or already revoked session. Propagate operational failures. The future adapter must clear local state in either case. |
+| `logout(secret)` | Returns no status distinguishing a revocation from an absent, malformed, unknown, expired or already revoked session. Propagate operational failures. The adapter clears the cookie in either case. |
 | `logout_all(secret, current_password=...)` | Reads the live session-bound verifier, releases the connection and checks the current password without preparing a cost upgrade. A new transaction revalidates the same digest, subject and exact encoding. Success revokes every unrevoked row for that user. A login serialized afterward survives. |
 
 **Login transaction.** The service closes the `auth_lookup` transaction before bounded Argon2id verification and any replacement hashing. It carries the trimmed address, immutable subject and original verified encoding in a private proof. In a fresh READ COMMITTED transaction, `auth_session_issue` runs first so PostgreSQL can lock both users in order and revalidate that proof. Only after successful issuance can `auth_rehash` run with the same original encoding, subject and request UUID. A failed recheck, mandatory event or upgrade rolls back issuance, replacement, eviction and timestamps together. Standalone credential verification retains its separate confirmation path.
 
-**Transport boundary.** Each login draws 32 bytes with `secrets.token_bytes` and encodes them as exactly 43 unpadded base64url characters. Reject any other type, length, alphabet or noncanonical final bits before database use. Only the SHA-256 digest of the decoded bytes identifies the bearer in SQL. The committed result holds a redacted value for one call to `take_secret_for_transport()` by the future adapter. Do not serialize the result, send the secret in JSON or retain it for retries. Python does not guarantee deterministic memory erasure.
+**Transport boundary.** Each login draws 32 bytes with `secrets.token_bytes` and encodes them as exactly 43 unpadded base64url characters. Reject any other type, length, alphabet or noncanonical final bits before database use. Only the SHA-256 digest of the decoded bytes identifies the bearer in SQL. The committed result holds a redacted value for one call to `take_secret_for_transport()` by the HTTP adapter. Do not serialize the result, send the secret in JSON or retain it for retries. Python does not guarantee deterministic memory erasure.
 
 **Failure boundary.** Invalid login and logout-all proofs raise `InvalidCredentials`. Operational failures raise `CredentialsUnavailable` without native exception details. Cancellation propagates. No authentication mutation is automatically retried, including through the business retry helper. Lost commit acknowledgement may leave a committed session, replacement, eviction or logout. Issue no cookie, discard any unreleased secret and require fresh proof. A committed session without a delivered secret still counts toward capacity until revoked or expired.
 
 **Business integration remains pending.** The frozen identity satisfies [IdentityProvider](../backend/app/business/actors.py) and privately binds the session reference to the authenticated user. Its synchronous method returns only the global UUID. No membership is required to authenticate. Before exposing business requests, validate the server-held pair with `auth_session_valid` on the **business transaction's own connection** and resolve the current actor and resource scope there. Repeat after lock waits before mutation and in every fresh [retry](../backend/app/business/sessions.py). Keep report authorization within the pinned read-only snapshot. Never substitute a cached UUID, a separate auth transaction or an activity update for these checks.
 
-Milestone 4.5 must implement the [HTTP contract](#http-contract), including request limits, throttling, origin and CSRF checks, cookie controls, safe error mapping and cache protection. Bounded denial evidence, lifecycle workflows and production review remain outstanding.
+Milestone 4.5A implements the first four routes in the [HTTP contract](#http-contract), including request limits, throttling, origin and CSRF checks, cookie controls, safe error mapping and cache protection. Bounded denial evidence, lifecycle workflows and production review remain outstanding.
 
 ## v1.4 database
 
@@ -215,7 +216,7 @@ Use the [database conventions](DATABASE.md#column-dictionary) for UUID v4 primar
 
 **Enforcement in 4.2A.** PostgreSQL checks row shapes, finite instants, digest sizes and uniqueness, scoped references and outstanding-token uniqueness. Session revocation cannot precede last activity. Triggers preserve first activation, immutable session and token fields, forward activity within the previous idle window, terminal states and append-only security events. Runtime roles have no direct writes to these tables. `operator_ref` is a non-secret UUID. See the migration for exact event, outcome, reason and attribution checks.
 
-The database cannot establish randomness, hashing provenance, human authority or event truth. The [session successor](#session-database-interface) implements the session mutations, wall-time rules, cap and success evidence. The [internal service](#internal-session-service) implements secure generation, verification and session orchestration. Single-use code redemption, business integration and HTTP handling remain planned.
+The database cannot establish randomness, hashing provenance, human authority or event truth. The [session successor](#session-database-interface) implements the session mutations, wall-time rules, cap and success evidence. The [internal service](#internal-session-service) implements secure generation, verification and session orchestration. Single-use code redemption and business integration remain planned.
 
 ### users
 
@@ -328,7 +329,7 @@ This prevents an old backup from making a formerly revoked session or spent toke
 
 ## HTTP contract
 
-Proposed Milestone 4 browser paths use the existing [Vite proxy](../frontend/vite.config.ts). It removes `/api` before forwarding to FastAPI. Require bounded, strict JSON objects for POST, including `{}` where no fields are needed. Send `Cache-Control: no-store` on authentication responses. No secrets in paths or query parameters.
+Milestone 4.5A implements login, me, logout and logout-all. Password change, activation and reset in the table below are **planned only**. The browser paths use the existing [Vite proxy](../frontend/vite.config.ts). It removes `/api` before forwarding to FastAPI. Require bounded, strict JSON objects for POST, including `{}` where no fields are needed. Send `Cache-Control: no-store` on authentication responses. No secrets in paths or query parameters.
 
 | Browser request | Required input and protection | Successful response |
 | --- | --- | --- |
@@ -346,6 +347,49 @@ Use 401 for missing or invalid authentication or failed password proof, 403 for 
 
 **Boundary.** Keep bootstrap, global administration and code issuance in trusted tooling. No public sign-up, email recovery request, refresh, role-switch or hotel-switch endpoint. Device listing and targeted remote logout are deferred. Milestone 5 owns business routes for memberships, catalogs, intake, complaints, approvals, discussion, inbox, analysis and reports. Reuse these authentication dependencies and enforce authorization independently on every route, including nested reads, exports and retries.
 
+### Implemented request examples
+
+Use the configured browser origin. These synthetic examples show JSON bodies in order for login, logout and logout-all. Send `Content-Type: application/json`, `Origin: http://localhost:5173` (loopback example) and `X-HotelScope-Request: 1`. Both logout operations on live sessions also need `X-CSRF-Token` from login or me. Let the browser manage the HttpOnly cookie. GET me takes no body.
+
+```json
+{"email":"desk@example.invalid","password":"<synthetic password>"}
+```
+```json
+{}
+```
+```json
+{"current_password":"<synthetic password>"}
+```
+
+The [HTTP adapter](../backend/app/authentication/http.py) streams at most 16 KiB of UTF-8 JSON per POST. Duplicate keys, extra fields, non-string inputs, invalid email syntax, unsupported media, query strings and malformed bodies receive 422. Wrong password proofs and malformed previous login cookies receive 401. Use a protected logout to clear an invalid cookie. Missing or untrusted mutation origins, missing or empty custom request headers and invalid CSRF proofs receive 403. GET permits absent Origin for same-origin reads. Every request must match the configured public scheme and Host. Unexpected Origin or cross-site or same-site sibling fetch metadata also fails on reads. Errors contain only a generic `detail` string. Callers should clear sensitive views even if logout returns 503. A failed commit cannot confirm revocation.
+
+Both 200 responses use exactly this shape. Department fields are null for hotel managers. Hotels are sorted by name then UUID.
+
+```json
+{
+  "user_id": "00000000-0000-4000-8000-000000000001",
+  "display_name": "Synthetic Employee",
+  "hotels": [{
+    "hotel_id": "00000000-0000-4000-8000-000000000002",
+    "display_name": "Synthetic Hotel",
+    "role_code": "STAFF",
+    "department_id": "00000000-0000-4000-8000-000000000003",
+    "department_name": "Front Office"
+  }],
+  "csrf_token": "<session proof>"
+}
+```
+
+After confirmed issuance or passive lookup, the [navigation query](../backend/app/authentication/navigation.py) checks the server-bound pair through the existing business boolean and returns only current eligible choices on the restricted application connection. No credential, activation column or session table grant is needed. No passive activity update occurs. Projection failure after commit can leave an undelivered session. Never automatically replay login. The one-time transport interface is consumed only after projection. The [browser adapter](../backend/app/authentication/browser.py) computes HMAC-SHA256 over a fixed versioned purpose string keyed by the random session bearer. The hex proof is separate from both bearer and stored digest. It survives restart, rotates on replacement and is checked in constant time. No additional signing key, client storage or database column is required.
+
+### Deployment and limits
+
+- Set `AUTH_ORIGIN` to one exact canonical public origin without trailing slash, credentials, query or path. Include any non-default port. An empty origin with the default `AUTH_PROFILE=production` leaves authentication unavailable (503) and health independent. Production requires HTTPS at the application and a matching Host. The bundled HTTP server is for development. Do not enable untrusted proxy headers. Use protected TLS keys and database credentials managed outside Git and frontend builds. Review TLS termination and trusted peer configuration before deployment.
+- Only for private loopback development, explicitly use `AUTH_PROFILE=loopback` and `AUTH_ORIGIN=http://localhost:5173` or the matching loopback IP and port. Keep both published ports bound to loopback. Never tunnel or share this profile. The Vite proxy preserves public Host and strips /api. CORS is disabled. Uvicorn ignores forwarded headers and disables access logging. Keep request bodies, URLs, cookies, proofs, bind parameters, result tracing and exception locals out of all upstream logs too. Invalid profiles, unsafe origin combinations or invalid limits stop startup.
+- [Throttling](../backend/app/authentication/throttle.py) uses a locked, single-process monotonic clock and reserves pending attempts before verification. Login keys use trimmed PostgreSQL lower-case identifiers even for unknown accounts. Confirmation keys use the live immutable user UUID across devices. Keys for both are hashed in memory. `AUTH_LIMIT_FAILURES=5` in `AUTH_LIMIT_WINDOW=900` seconds starts a cooldown of `AUTH_LIMIT_INITIAL=30` seconds. A further failed probe doubles the delay up to `AUTH_LIMIT_MAXIMUM=900`. A successful proof resets its bucket. A quiet window expires failures. Operational failures and cancellation release reservations without recording a rejection.
+- `AUTH_LIMIT_REQUESTS=30` per rolling minute covers login and live password confirmations together per direct peer, including requests that encounter operational failures. Vite users share the proxy address. `AUTH_LIMIT_KEYS=4096` caps each of the address and account maps. Traffic sweeps expired entries at most once per second. Full maps refuse new keys without evicting live limits. 429 includes integer `Retry-After` seconds. No persistent lockout. Restart clears counters. Require shared enforcement and a reviewed trusted proxy boundary before adding workers or replicas.
+- Milestone 4.5B owns business rechecks after waits, retries and report snapshots. Password replacement remains separate. Milestone 4.6 owns operator and activation/recovery workflows. React screens follow later.
+
 ### Browser security and privacy
 
 - Use a host-only HttpOnly, SameSite=Lax cookie with Path=/ and no Domain, Max-Age or Expires on issue. Production requires HTTPS, Secure and the `__Host-hotelscope_session` name. Clear at the same scope. An explicit loopback-only development profile may use `hotelscope_session` over HTTP without Secure. Never permit that exception on a shared network. See [cookie attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie).
@@ -362,7 +406,7 @@ These are delivery gates. A slice is complete only with its own passing checks a
 | 4.2 Persistence and privileges | Approved 4.1 design | Fresh and populated paths converge to the same catalog. Verify counts, checks, indexes, ACLs and functions independently. Legacy rows unchanged with null activation. Inject failure, retry, refuse populated downgrade and round-trip seed-only. |
 | 4.3 Credentials | 4.2 | Verify normalized lookup, lengths 14/15/128/129, Unicode, blocklist, malformed verifier failure, rehash and equivalent denial responses. Measure bounded hash concurrency on supported container architectures. |
 | 4.4 Sessions | 4.2–4.3 | Validate restart persistence, exact idle and absolute boundaries, five-session cap under concurrent issuance, one-device and all-device logout, stale verification denial and revocation races. |
-| 4.5 FastAPI integration | 4.4 | Exercise login, me, logout, logout-all and change through HTTP. Assert cookies, origins, CSRF, throttle and redaction. Use the authenticated adapter against existing scoped services without publishing business routes. |
+| 4.5 FastAPI integration (partial) | 4.4 | Exercise login, me, logout, logout-all and change through HTTP. Assert cookies, origins, CSRF, throttle and redaction. Use the authenticated adapter against existing scoped services without publishing business routes. |
 | 4.6 Lifecycle | 4.2–4.5 | Test bootstrap, privacy-preserving enrollment, activation and reset HTTP contracts, suspension, replacement, two concurrent final-manager removals and emergency recovery with inconsistent evidence. Exactly one competing redemption wins. |
 | 4.7 React integration | 4.5–4.6 | Verify login, refresh, zero/one/multiple hotels, code redemption, password change, both logout paths, expiration and cache isolation across two browser profiles. |
 | 4.8 Security verification | 4.2–4.7 | Run all permanent regressions on isolated storage, including blocked transactions, injected commit and audit failures, restored credentials, forged inputs and negative privilege probes. Record remaining external API gaps. |

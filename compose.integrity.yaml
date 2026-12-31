@@ -85,6 +85,30 @@ services:
       release:
         condition: service_completed_successfully
 
+  backend:
+    <<: *client
+    environment:
+      <<: *db
+      POSTGRES_USER: hotelscope_app
+      POSTGRES_PASSWORD: ${INTEGRITY_APP_PASSWORD}
+      AUTH_PASSWORD: ${INTEGRITY_AUTH_PASSWORD:-}
+      AUTH_PROFILE: loopback
+      AUTH_ORIGIN: http://localhost:5173
+    depends_on:
+      check:
+        condition: service_completed_successfully
+
+  frontend:
+    build: ./frontend
+    image: hs_integrity_${INTEGRITY_ID}-frontend
+    pull_policy: never
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173/api/health').then(r => process.exit(r.ok ? 0 : 1))"]
+      interval: 3s
+      retries: 20
+
   test:
     <<: *client
     build: ./backend
@@ -97,8 +121,8 @@ services:
       INTEGRITY_ID: ${INTEGRITY_ID}
     command: ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
     depends_on:
-      check:
-        condition: service_completed_successfully
+      frontend:
+        condition: service_healthy
 
 networks:
   default:

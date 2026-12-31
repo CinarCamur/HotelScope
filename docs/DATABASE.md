@@ -315,7 +315,7 @@ Follow the [project brief](../PROJECT.md), [analysis policy](../ARCHITECTURE.md#
 
 - **Implemented persistence.** The [SQLAlchemy models](../backend/app/models/__init__.py) and [initial revision](../backend/alembic/versions/a137d82f0c49_initial_schema.py) implement the tables, types, constraints, indexes, lookup seeds and runtime grants. Install the revision explicitly using [Migrations](../README.md#migrations).
 - **Verification.** The [isolated suite](INTEGRITY_TESTS.md#acceptance-scenario-boundaries) checks the installed schema, privileges and representative writes on PostgreSQL 17. The acceptance list below includes future work. Record actual runs separately.
-- **Future services.** Authorization, intake replay, model dispatch, reconciliation and complaint transactions describe the required backend behavior. The current HTTP API provides connectivity checks only.
+- **Future services.** Authorization, intake replay, model dispatch, reconciliation and complaint transactions describe the required backend behavior. The current HTTP API exposes health and [four authentication routes](AUTHENTICATION.md#http-contract).
 
 The first demo uses manual entry at one hotel. Hotel-scoped references prepare for multiple properties. Staff administration, feedback, assignment and SLA screens can ship separately. Live imports, multi-hotel administration, grouping, sentiment, summaries and training remain outside the demo.
 

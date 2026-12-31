@@ -6,7 +6,7 @@ import secrets
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
@@ -27,7 +27,8 @@ _HASHER = PasswordHasher(
     memory_cost=65536, time_cost=3, parallelism=1, salt_len=16, hash_len=32, type=Type.ID,
 )
 # Process-wide. Bound submitted work too, even if callers disconnect.
-_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="argon2")
+_POOL: ThreadPoolExecutor | None = None
+_POOL_LOCK = Lock()
 _CAPACITY = BoundedSemaphore(10)
 
 # v1 synthetic demo list. Whole-password matches only, never substring bans.
@@ -81,11 +82,23 @@ def _supported(verifier: str) -> bool:
     return bool(match and 19456 <= int(match[1]) <= 65536)
 
 
+async def drain_workers():
+    global _POOL
+    with _POOL_LOCK:
+        pool, _POOL = _POOL, None
+    if pool:
+        await asyncio.to_thread(pool.shutdown)
+
+
 async def _work(function, *args):
+    global _POOL
     if not _CAPACITY.acquire(blocking=False):
         raise CredentialsUnavailable()
     try:
-        job = _POOL.submit(function, *args)
+        with _POOL_LOCK:
+            if _POOL is None:
+                _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="argon2")
+            job = _POOL.submit(function, *args)
     except Exception:
         _CAPACITY.release()
     else:

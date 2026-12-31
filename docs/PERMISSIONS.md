@@ -1,6 +1,6 @@
 # Permissions for Milestone 3
 
-Milestone 4.1 approves [identity and membership boundaries](AUTHENTICATION.md#identity-and-membership-lifecycle) for future implementation. Self-service password changes will confer no global administrative authority. Trusted operators are outside the four hotel roles. The [planned last-manager check](AUTHENTICATION.md#changes-to-access) will preserve the existing emergency exception. This matrix describes authority and does not imply that all administrative operations or HTTP routes exist.
+Milestone 4.1 approves [identity and membership boundaries](AUTHENTICATION.md#identity-and-membership-lifecycle) for staged implementation. Self-service password changes will confer no global administrative authority. Trusted operators are outside the four hotel roles. The [planned last-manager check](AUTHENTICATION.md#changes-to-access) will preserve the existing emergency exception. This matrix describes authority and does not imply that all administrative operations or HTTP routes exist.
 
 [Approved outcomes](../PROJECT.md#milestone-31-approved-outcomes) override v1.2 where stated. This consolidated service matrix retains the [baseline privacy rules](DATABASE.md#authorization-and-privacy). The remaining operational defaults are proposed, including the explicit review items in the [decision register](BUSINESS_LOGIC.md#decision-register). Deny unlisted actions. All permissions require live ancestors and current active user, hotel, membership, role and applicable department. Check hotel scope before any disclosure.
 
@@ -62,6 +62,8 @@ The [note service](BUSINESS_LOGIC.md#internal-notes) implements the matrix above
 ## Information boundaries
 
 The [4.4A session interface](AUTHENTICATION.md#session-database-interface) gives only the authentication login access to session mutations and digest lookup. The business login can check a server-bound session UUID and user UUID through a boolean function. Existing restricted User fields and all hotel checks remain unchanged. An eligible account without memberships receives no hotel access. Operator credentials stay outside the runtime.
+
+The [4.5A navigation response](AUTHENTICATION.md#implemented-request-examples) rechecks the session binding on the application connection and filters eligible memberships. It grants no authority to perform business operations.
 
 The [4.4B service](AUTHENTICATION.md#internal-session-service) returns a request-scoped global identity. Its synchronous `current_user_id()` cannot establish ongoing validity. Before exposing protected operations, validate the server-held pair in the business transaction after waits and on every retry, then apply the existing scope rules. No caller-selected session reference, user, membership or role can establish authority.
 

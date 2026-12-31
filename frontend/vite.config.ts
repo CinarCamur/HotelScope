@@ -9,6 +9,7 @@ export default defineConfig({
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
   server: {
+    cors: false,
     host: "0.0.0.0",
     strictPort: true,
     watch: { usePolling: true, interval: 300 },
