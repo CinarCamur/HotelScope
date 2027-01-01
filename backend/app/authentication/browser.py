@@ -34,6 +34,10 @@ class Confirmation(Empty):
     current_password: SecretStr = Field(max_length=512, repr=False)
 
 
+class PasswordChange(Confirmation):
+    new_password: SecretStr = Field(max_length=512, repr=False)
+
+
 def _unique(pairs):
     if len(dict(pairs)) != len(pairs):
         raise InvalidInput()

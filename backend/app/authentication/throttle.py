@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from threading import Lock
 
 from .credentials import InvalidCredentials
+from .passwords import PasswordRejected
 
 
 class Throttled(Exception):
@@ -127,6 +128,10 @@ class Throttle:
             success = True
         except InvalidCredentials:
             rejected = True
+            raise
+        except PasswordRejected:
+            # Setting policy runs only after a successful current-password proof.
+            success = True
             raise
         finally:
             with self._lock:

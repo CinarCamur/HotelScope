@@ -21,6 +21,7 @@ from tests.schema_contract import assert_privileges
 
 
 SESSIONS = "d8b74f213ea6"
+CHANGE = "e2a19d3b745c"
 
 
 def seed(state):
@@ -44,9 +45,9 @@ def seed(state):
             return
         case.phase("prepare")
         case.migrate(HEAD)
-        if state in ("sessions", "staged"):
+        if state in ("sessions", "staged", "change"):
             with patch("sqlalchemy.create_engine", return_value=case.engine):
-                command.upgrade(Config("alembic.ini"), SESSIONS)
+                command.upgrade(Config("alembic.ini"), CHANGE if state == "change" else SESSIONS)
         if state != "staged":
             case.phase("release")
         with case.engine.begin() as conn:
@@ -176,7 +177,7 @@ class Archive(unittest.TestCase):
             context = MigrationContext.configure(conn)
             self.assertEqual(context.get_current_revision(), self.revision)
             self.assertEqual(compare_metadata(context, Base.metadata), [])
-        if self.revision == SESSIONS:
+        if self.revision == CHANGE:
             with patch("sqlalchemy.create_engine", return_value=engine):
                 command.check(Config("alembic.ini"))
         for role in (APP, AUTH, OPERATOR):
@@ -187,6 +188,13 @@ class Archive(unittest.TestCase):
                         OR has_database_privilege(current_database(),'CREATE')
                         OR has_database_privilege(current_database(),'CONNECT WITH GRANT OPTION')
                 """).scalar_one())
+
+
+    def upgrade_change(self):
+        with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+            command.upgrade(Config("alembic.ini"), CHANGE)
+        self.revision = CHANGE
+        self.verify()
 
 
 class Parent(Archive):
@@ -207,6 +215,7 @@ class Parent(Archive):
                 command.upgrade(Config("alembic.ini"), SESSIONS)
             self.revision = SESSIONS
             self.verify()
+            self.upgrade_change()
         with self.admin.connect() as conn:
             after = records(conn)
             for name in ("auth_sessions", "auth_tokens", "auth_events"):
@@ -319,6 +328,7 @@ class Released(AuthenticationArchive):
                 command.upgrade(Config("alembic.ini"), SESSIONS)
             self.revision = SESSIONS
             self.verify()
+            self.upgrade_change()
         self.validity(False)
 
 
@@ -328,6 +338,9 @@ class Sessions(AuthenticationArchive):
 
     def test_restored_sessions(self):
         self.restore()
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            self.upgrade_change()
+        self.validity(False)
 
 
 class Staged(AuthenticationArchive):
@@ -336,9 +349,20 @@ class Staged(AuthenticationArchive):
 
     def test_restored_staged(self):
         self.restore()
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            self.upgrade_change()
+        self.validity(False)
+
+
+class Change(AuthenticationArchive):
+    state = "change"
+    revision = CHANGE
+
+    def test_restored_change(self):
+        self.restore()
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"]):
-        sys.exit("Specify v13, released, sessions or staged")
+    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"], ["change"]):
+        sys.exit("Specify v13, released, sessions, staged or change")
     seed(sys.argv[1])

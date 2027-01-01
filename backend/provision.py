@@ -71,10 +71,12 @@ def authentication(conn, phase, credentials):
     target = phase != "prepare"
     conn.execute(version["SETTINGS"])
     conn.execute(version["lock_sql"](target))
-    if target and conn.execute("SELECT version_num FROM public.alembic_version").fetchall() == [
-        ("d8b74f213ea6",)
-    ]:
-        version = runpy.run_path("alembic/versions/d8b74f213ea6_session_functions.py")
+    if target:
+        installed = conn.execute("SELECT version_num FROM public.alembic_version").fetchall()
+        if installed == [("d8b74f213ea6",)]:
+            version = runpy.run_path("alembic/versions/d8b74f213ea6_session_functions.py")
+        elif installed == [("e2a19d3b745c",)]:
+            version = runpy.run_path("alembic/versions/e2a19d3b745c_password_change.py")
     conn.execute(version["check_revision"](version["revision" if target else "down_revision"]))
     for name, password in passwords.items():
         ensure_login(conn, name, password, create=not target)

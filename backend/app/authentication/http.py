@@ -10,12 +10,12 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .browser import (
-    Browser, Confirmation, Empty, Forbidden, InvalidInput, Login, body, csrf, require_csrf,
+    Browser, Confirmation, Empty, Forbidden, InvalidInput, Login, PasswordChange, body, csrf, require_csrf,
     require_empty_body,
 )
 from .credentials import InvalidCredentials, normalize_email
 from .navigation import navigation
-from .passwords import CredentialsUnavailable, drain_workers
+from .passwords import CredentialsUnavailable, PasswordRejected, drain_workers
 from .sessions import SessionService, _digest, session_service
 from .throttle import Limits, Throttle, Throttled
 
@@ -81,7 +81,7 @@ class AuthenticationRoute(APIRoute):
                 response = JSONResponse({"detail": "Invalid credentials"}, 401)
             except Forbidden:
                 response = JSONResponse({"detail": "Forbidden"}, 403)
-            except InvalidInput:
+            except (InvalidInput, PasswordRejected):
                 response = JSONResponse({"detail": "Invalid input"}, 422)
             except Throttled as exc:
                 response = JSONResponse(
@@ -176,7 +176,15 @@ async def logout(request: Request):
 
 @router.post("/logout-all", status_code=204)
 async def logout_all(request: Request, auth: Authentication = Depends(_admit)):
-    data = await body(request, Confirmation)
+    return await _confirmed(request, auth, await body(request, Confirmation))
+
+
+@router.post("/password/change", status_code=204)
+async def change_password(request: Request, auth: Authentication = Depends(_admit)):
+    return await _confirmed(request, auth, await body(request, PasswordChange))
+
+
+async def _confirmed(request: Request, auth: Authentication, data: Confirmation):
     secret = auth.browser.read(request)
     if _digest(secret) is None:
         raise InvalidCredentials()
@@ -191,7 +199,13 @@ async def logout_all(request: Request, auth: Authentication = Depends(_admit)):
         auth.throttle.discard_request(address, stamp)
         raise
     with auth.throttle.attempt(f"confirm:{identity.current_user_id()}"):
-        await auth.service.logout_all(secret, current_password=data.current_password.get_secret_value())
+        current = data.current_password.get_secret_value()
+        if isinstance(data, PasswordChange):
+            await auth.service.change_password(
+                secret, current_password=current, new_password=data.new_password.get_secret_value(),
+            )
+        else:
+            await auth.service.logout_all(secret, current_password=current)
     response = Response(status_code=204)
     auth.browser.cookie(response)
     return response

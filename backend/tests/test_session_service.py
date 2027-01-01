@@ -92,6 +92,29 @@ class SessionFixtures:
     async def issue(self, previous=None):
         return (await self.login(previous)).take_secret_for_transport()
 
+    def seed_codes(self):
+        with self.owner.begin() as conn:
+            conn.exec_driver_sql("""
+                INSERT INTO auth_tokens
+                SELECT gen_random_uuid(),%s,purpose,sha256(uuid_send(gen_random_uuid())),
+                       now()-interval '1 hour',expires,used,revoked
+                FROM (VALUES
+                    ('ACTIVATION',now()-interval '1 minute',NULL,NULL),
+                    ('PASSWORD_RESET',now()+interval '1 hour',NULL,NULL),
+                    ('PASSWORD_RESET',now()+interval '1 hour',now(),NULL),
+                    ('ACTIVATION',now()+interval '1 hour',NULL,now())
+                ) v(purpose,expires,used,revoked)
+            """, (self.subject,))
+
+    def codes(self):
+        with self.owner.connect() as conn:
+            return conn.exec_driver_sql("""
+                SELECT * FROM auth_tokens WHERE user_id=%s ORDER BY id
+            """, (self.subject,)).all()
+
+    def security_state(self):
+        return self.state(), self.rows(), self.codes(), self.events()
+
     def logout_all(self, secret):
         return self.service.logout_all(secret, current_password=PASSWORD)
 
@@ -357,7 +380,9 @@ class SessionServiceTests(SessionFixtures, unittest.IsolatedAsyncioTestCase):
 
         def record(conn, cursor, sql, params, *args):
             mutations = ("issue", "touch", "logout", "logout_all")
-            if any("public.auth_session_" + name + "(" in sql for name in mutations):
+            if "public.auth_password_change(" in sql or any(
+                "public.auth_session_" + name + "(" in sql for name in mutations
+            ):
                 pids.add(conn.connection.driver_connection.info.backend_pid)
 
         with self.listen("before_cursor_execute", record):
@@ -641,3 +666,156 @@ class SessionServiceTests(SessionFixtures, unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(c.InvalidCredentials):
             await self.service.login(email=self.email, password=PASSWORD + "!")
         self.assertEqual(len(self.rows()), 1)
+
+    def change(self, secret, new=PASSWORD + "!"):
+        return self.service.change_password(secret, current_password=PASSWORD, new_password=new)
+
+    async def test_change_beats_verified_login_and_requires_fresh_proof(self):
+        """HS44C-R12. Hold the real replacement before commit until old issuance waits."""
+        self.seed_codes()
+        first, second = await self.issue(), await self.issue()
+        codes = self.codes()
+        with self.assertRaises(c.InvalidCredentials):
+            await self.race(self.change(first), self.issue())
+        self.assertEqual([r.revocation_reason for r in self.rows()], ["PASSWORD_CHANGE"] * 2)
+        for secret in (first, second):
+            self.assertIsNone(await self.service.lookup(secret))
+        self.assertEqual([e.event_type for e in self.events()], ["LOGIN", "LOGIN", "PASSWORD_CHANGE"])
+        with self.owner.connect() as conn:
+            event = conn.exec_driver_sql("""
+                SELECT actor_user_id,request_id,occurred_at FROM auth_events
+                WHERE subject_user_id=%s AND event_type='PASSWORD_CHANGE' AND outcome='SUCCESS'
+            """, (self.subject,)).one()
+        self.assertEqual(event.actor_user_id, self.subject)
+        self.assertEqual(event.request_id.version, 4)
+        self.assertTrue(all(r.revoked_at == event.occurred_at for r in self.rows()))
+        for original, final in zip(codes, self.codes(), strict=True):
+            if original.used_at or original.revoked_at:
+                self.assertTrue(original == final)
+            else:
+                self.assertEqual(final.revoked_at, event.occurred_at)
+                self.assertTrue(original[:-1] == final[:-1])
+        with self.assertRaises(c.InvalidCredentials):
+            await self.login()
+        fresh = await self.service.login(email=self.email, password=PASSWORD + "!")
+        self.assertEqual(fresh.identity.current_user_id(), self.subject)
+
+    async def test_change_revokes_login_serialized_first(self):
+        first = await self.issue()
+        second, _ = await self.race(self.issue(), self.change(first))
+        self.assertIsNone(await self.service.lookup(second))
+        self.assertEqual([r.revocation_reason for r in self.rows()], ["PASSWORD_CHANGE"] * 2)
+
+    async def test_change_competing_proofs_have_one_winner(self):
+        first, second = await self.issue(), await self.issue()
+        with self.assertRaises(c.InvalidCredentials):
+            await self.race(self.change(first), self.change(second, PASSWORD + "?"))
+        self.assertEqual([e.event_type for e in self.events()].count("PASSWORD_CHANGE"), 1)
+        await self.service.login(email=self.email, password=PASSWORD + "!")
+
+    async def test_change_loses_to_single_and_global_logout(self):
+        self.seed_codes()
+        initial = self.codes()
+        first, second = await self.issue(), await self.issue()
+        with self.assertRaises(c.InvalidCredentials):
+            await self.race(self.service.logout(first), self.change(first))
+        self.assertIsNotNone(await self.service.lookup(second))
+        third = await self.issue()
+        with self.assertRaises(c.InvalidCredentials):
+            await self.race(self.logout_all(second), self.change(third))
+        self.assertTrue(self.state().password_hash == self.current and self.codes() == initial)
+        self.assertEqual([r.revocation_reason for r in self.rows()], ["LOGOUT", "LOGOUT_ALL", "LOGOUT_ALL"])
+        self.assertNotIn("PASSWORD_CHANGE", [e.event_type for e in self.events()])
+
+    async def test_change_rechecks_verifier_and_eligibility_after_wait(self):
+        secret = await self.issue()
+        self.seed_codes()
+        before = self.rows(), self.codes(), self.events()
+        for changes in (dict(password_hash=self.changed), dict(is_active=False)):
+            self.update(password_hash=self.current)
+            with self.owner.begin() as conn, self.contenders() as pids:
+                conn.execute(sa.update(User).where(User.id == self.subject).values(**changes))
+                task = asyncio.create_task(self.change(secret))
+                await self.wait_blocked(conn.connection.driver_connection.info.backend_pid, pids)
+            with self.assertRaises(c.InvalidCredentials):
+                await task
+            self.assertTrue(self.state().password_hash == changes.get("password_hash", self.current))
+            self.assertTrue(before == (self.rows(), self.codes(), self.events()))
+
+    async def test_change_rejects_wrong_subject_encoding_and_digest(self):
+        secret = await self.issue()
+        other, _ = self.account()
+        self.seed_codes()
+        before = self.security_state()
+        for key, value in (
+            ("subject", other), ("digest", b"x"), ("expected", self.changed),
+            ("replacement", self.old), ("replacement", self.current),
+            ("replacement", "invalid"), ("replacement", self.changed[:-1] + "B"),
+        ):
+            def substitute(conn, cursor, sql, params, *args):
+                if "auth_password_change" in sql:
+                    params[key] = value
+
+            with self.listen("before_cursor_execute", substitute), self.assertRaises(c.InvalidCredentials):
+                await self.change(secret)
+            self.assertTrue(before == self.security_state())
+
+    async def test_change_historical_cost_and_blocklisted_confirmation(self):
+        secret = await self.issue()
+        legacy = "correct horse battery staple"
+        self.update(password_hash=PasswordHasher(memory_cost=19456, time_cost=2, parallelism=1).hash(legacy))
+        calls = []
+
+        async def work(operation, *args):
+            self.assertEqual(self.engine.pool.checkedout(), 0)
+            calls.append(operation)
+            return await original(operation, *args)
+
+        original = p._work
+        with patch.object(p, "_work", work), self.assertNoLogs("sqlalchemy.engine", level="DEBUG"):
+            await self.service.change_password(secret, current_password=legacy, new_password=" " + "z" * 127)
+        self.assertEqual(calls, [p._verify, p._hash])
+        self.assertEqual([e.event_type for e in self.events()], ["LOGIN", "PASSWORD_CHANGE"])
+        with self.assertRaises(c.InvalidCredentials):
+            await self.service.login(email=self.email, password="z" * 127)
+        await self.service.login(email=self.email, password=" " + "z" * 127)
+
+    async def test_change_mandatory_write_failures_rollback(self):
+        first = await self.issue()
+        await self.issue()
+        self.seed_codes()
+        before = self.security_state()
+        for table, predicate in (
+            ("auth_tokens", "revoked_at IS NULL"),
+            ("auth_events", "event_type <> 'PASSWORD_CHANGE'"),
+            ("auth_sessions", "revoked_at IS NULL"),
+        ):
+            with self.owner.begin() as conn:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD CONSTRAINT reject_change CHECK ({predicate}) NOT VALID")
+            try:
+                with self.assertRaises(p.CredentialsUnavailable) as error:
+                    await self.change(first)
+                self.assertIsNone(error.exception.__context__)
+                self.assertIsNone(error.exception.__cause__)
+                self.assertFalse(vars(error.exception))
+                self.assertEqual(self.engine.pool.checkedout(), 0)
+                self.assertTrue(before == self.security_state())
+            finally:
+                with self.owner.begin() as conn:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} DROP CONSTRAINT reject_change")
+        await self.change(first)
+
+    async def test_change_cancel_during_evidence_write_and_reuse(self):
+        secret = await self.issue()
+        self.seed_codes()
+        before = self.security_state()
+        with self.owner.begin() as conn, self.contenders() as pids:
+            conn.exec_driver_sql("LOCK TABLE auth_events IN SHARE MODE")
+            task = asyncio.create_task(self.change(secret))
+            await self.wait_blocked(conn.connection.driver_connection.info.backend_pid, pids)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(self.engine.pool.checkedout(), 0)
+        self.assertTrue(before == self.security_state())
+        await self.change(secret)

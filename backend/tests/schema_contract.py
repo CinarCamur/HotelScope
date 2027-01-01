@@ -47,6 +47,7 @@ def assert_privileges(case, conn, *, revision, role="hotelscope_app"):
         "b83c29e41f06": (set(), 241),
         "c47f1a9e62bd": ({"auth_sessions", "auth_tokens", "auth_events"}, 270),
         "d8b74f213ea6": ({"auth_sessions", "auth_tokens", "auth_events"}, 270),
+        "e2a19d3b745c": ({"auth_sessions", "auth_tokens", "auth_events"}, 270),
     }[revision]
     # Effective privileges include grants inherited from PUBLIC. A table grant
     # also applies to every column, but column grants do not imply a table grant.

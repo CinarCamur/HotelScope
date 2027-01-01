@@ -14,7 +14,7 @@ from sqlalchemy import text
 from .credentials import (
     CredentialService, InvalidCredentials, _account, _credential_errors, credential_service,
 )
-from .passwords import CredentialsUnavailable, _verify_password
+from .passwords import CredentialsUnavailable, PasswordRejected, _normalize, _verify_password, hash_password
 
 
 def _generate() -> tuple[SecretStr, bytes]:
@@ -138,8 +138,7 @@ class SessionService:
             if type(revoked) is not bool:
                 raise CredentialsUnavailable()
 
-    @_credential_errors
-    async def logout_all(self, secret: str | None, *, current_password: str) -> None:
+    async def _confirm(self, secret: str | None, current_password: str):
         digest = _digest(secret)
         if digest is None:
             raise InvalidCredentials()
@@ -153,7 +152,11 @@ class SessionService:
             current_password, account.verifier, self._credentials._dummy, upgrade=False,
         ):
             raise InvalidCredentials()
+        return digest, account
 
+    @_credential_errors
+    async def logout_all(self, secret: str | None, *, current_password: str) -> None:
+        digest, account = await self._confirm(secret, current_password)
         async with self._sessions.begin() as session:
             revoked = await session.scalar(text("""
                 SELECT public.auth_session_logout_all(:digest, :subject, :expected, :request)
@@ -162,6 +165,25 @@ class SessionService:
                 "expected": account.verifier.get_secret_value(), "request": uuid4(),
             })
             if revoked is not True:
+                raise InvalidCredentials()
+
+    @_credential_errors
+    async def change_password(
+        self, secret: str | None, *, current_password: str, new_password: str,
+    ) -> None:
+        digest, account = await self._confirm(secret, current_password)
+        if _normalize(current_password) == _normalize(new_password):
+            raise PasswordRejected()
+        replacement = await hash_password(new_password)
+        async with self._sessions.begin() as session:
+            changed = await session.scalar(text("""
+                SELECT public.auth_password_change(:digest, :subject, :expected, :replacement, :request)
+            """), {
+                "digest": digest, "subject": account.user_id,
+                "expected": account.verifier.get_secret_value(),
+                "replacement": replacement.get_secret_value(), "request": uuid4(),
+            })
+            if changed is not True:
                 raise InvalidCredentials()
 
 

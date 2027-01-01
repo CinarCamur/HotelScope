@@ -12,7 +12,7 @@ from alembic.migration import MigrationContext
 
 import provision
 from tests.isolated import check_server
-from tests.migration_recovery import SESSIONS, records
+from tests.migration_recovery import CHANGE, SESSIONS, records
 from tests.migration_safeguards import OWNER, TARGET
 from tests.migration_v14 import (
     ADMIN, APP, AUTH, ENCODING, HEAD, OPERATOR, ROUTINES, Environment, HistoricalFixture,
@@ -37,6 +37,15 @@ class Transition(Environment):
 
         before = self.state()
         offline(command.upgrade, HEAD, SESSIONS)
+        staged = self.state()
+        offline(command.upgrade, SESSIONS, CHANGE)
+        self.phase("release")
+        self.phase("verify")
+        with patch("sqlalchemy.create_engine", return_value=self.engine), self.assertRaises(sa.exc.DBAPIError):
+            command.downgrade(Config("alembic.ini"), SESSIONS)
+        self.phase("detach")
+        offline(command.downgrade, CHANGE, SESSIONS)
+        self.assertEqual(staged, self.state())
         with self.engine.connect() as conn:
             self.assertFalse(conn.exec_driver_sql("""
                 SELECT bool_or(has_function_privilege('hotelscope_auth',oid,'EXECUTE'))
@@ -53,7 +62,7 @@ class Transition(Environment):
         self.migrate(TARGET)
 
 
-class Released(HistoricalFixture):
+class PopulatedSessions(HistoricalFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -81,6 +90,10 @@ class Released(HistoricalFixture):
             """, (cls.user, digest()))
             cls.before = records(conn)
 
+        cls.upgrade_with_failure(SESSIONS)
+
+    @classmethod
+    def upgrade_with_failure(cls, revision):
         def interrupt(conn, cursor, statement, parameters, context, many):
             if "UPDATE alembic_version" in statement:
                 conn.exec_driver_sql("SELECT 1/0")
@@ -90,7 +103,7 @@ class Released(HistoricalFixture):
             original = case.state()
             sa.event.listen(cls.engine, "after_cursor_execute", interrupt)
             try:
-                command.upgrade(Config("alembic.ini"), SESSIONS)
+                command.upgrade(Config("alembic.ini"), revision)
             except sa.exc.DBAPIError as exc:
                 if exc.orig.sqlstate != "22012":
                     raise
@@ -100,10 +113,12 @@ class Released(HistoricalFixture):
                 sa.event.remove(cls.engine, "after_cursor_execute", interrupt)
             if case.state() != original:
                 raise AssertionError("Failed migration changed the released parent")
-            command.upgrade(Config("alembic.ini"), SESSIONS)
+            command.upgrade(Config("alembic.ini"), revision)
         cls.phase("verify")
         cls.phase("baseline")
 
+
+class Released(PopulatedSessions):
     def test_populated_preservation_and_detach_refusal(self):
         with self.engine.connect() as conn:
             self.assertTrue(all(self.before.values()))
@@ -160,3 +175,48 @@ class Released(HistoricalFixture):
                                             digest(), self.previous, uuid4()))
             conn.exec_driver_sql("RESET ROLE")
             self.assertTrue(records(conn) == self.before, "Partial mutation after failed audit")
+
+
+class Change(PopulatedSessions):
+    def test_released_upgrade_preserves_data_and_limits_execution(self):
+        with self.engine.connect() as conn:
+            before = records(conn)
+            self.assertTrue(all(before.values()))
+        self.upgrade_with_failure(CHANGE)
+        with self.engine.connect() as conn:
+            self.assertTrue(records(conn) == before)
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("detach")
+        signature = "auth_password_change(bytea,uuid,text,text,uuid)"
+        for role in (APP, AUTH, OPERATOR):
+            with self.login(role).connect() as conn:
+                assert_privileges(self, conn, revision=CHANGE, role=role)
+                self.assertEqual(conn.exec_driver_sql("""
+                    SELECT proowner::regrole::text,prosecdef,proconfig,
+                           has_function_privilege(oid,'EXECUTE'),
+                           has_function_privilege(oid,'EXECUTE WITH GRANT OPTION')
+                    FROM pg_proc WHERE oid=%s::regprocedure
+                """, (signature,)).one(), (OWNER, True, ["search_path=pg_catalog, pg_temp"], role == AUTH, False))
+                self.rejected(conn, "SELECT password_hash FROM users", "42501")
+                self.rejected(conn, "UPDATE users SET password_hash='x' WHERE false", "42501")
+                self.rejected(conn, "SELECT auth_end_sessions(gen_random_uuid(),'PASSWORD_CHANGE')", "42501")
+                if role != AUTH:
+                    # A constant NULL can fold a STRICT call away before execution.
+                    self.rejected(conn, """
+                        SELECT auth_password_change(sha256('test'),gen_random_uuid(),'a','b',gen_random_uuid())
+                    """, "42501")
+                    self.rejected(conn, "SELECT auth_rehash(gen_random_uuid(),'a','b',gen_random_uuid())", "42501")
+        self.enterContext(patch.dict(os.environ, AUTH_PASSWORD=self.passwords[AUTH],
+                                     OPERATOR_PASSWORD=self.passwords[OPERATOR]))
+        for sql in (
+            f"GRANT EXECUTE ON FUNCTION {signature} TO PUBLIC",
+            f"ALTER FUNCTION {signature} SET search_path=public",
+            f"REVOKE EXECUTE ON FUNCTION {signature} FROM hotelscope_auth",
+        ):
+            with self.subTest(sql=sql), self.admin.connect() as conn:
+                raw = conn.connection.driver_connection
+                raw.execute(sql)
+                with self.assertRaises(provision.psycopg.errors.RaiseException), raw.transaction():
+                    provision.authentication(raw, "verify", (
+                        self.passwords[ADMIN], self.passwords[APP], os.environ["MIGRATION_PASSWORD"],
+                    ))

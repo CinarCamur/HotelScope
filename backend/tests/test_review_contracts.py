@@ -115,6 +115,7 @@ class ReviewContracts(unittest.TestCase):
             **dict.fromkeys((
                 "auth_lookup", "auth_rehash", "auth_session_issue", "auth_session_lookup",
                 "auth_session_credential", "auth_session_touch", "auth_session_logout", "auth_session_logout_all",
+                "auth_password_change",
             ), "hotelscope_auth"),
             **dict.fromkeys(("auth_guard_transition", "auth_window_open", "auth_lock_session", "auth_end_sessions")),
         }

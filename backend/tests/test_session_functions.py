@@ -291,6 +291,20 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(self.contend(conn, TOUCH, self.key, wait_for=ref))
         self.invalid(ref, self.key)
 
+    def test_change_rechecks_expiry_after_session_wait(self):
+        ref = self.fixture(idle=1)
+        request = uuid4()
+        with self.owner.begin() as conn:
+            conn.exec_driver_sql("SELECT FROM auth_sessions WHERE id=%s FOR UPDATE", (ref,))
+            self.assertTrue(self.lookup(self.key))
+            self.assertIs(self.contend(
+                conn, "SELECT auth_password_change(%s,%s,%s,%s,%s)",
+                self.key, self.subject, self.verifier, self.other, request, wait_for=ref,
+            ), False)
+        self.assertFalse(self.events(request))
+        self.assertIsNone(self.row(ref).revoked_at)
+        self.issue(digest())  # Original verifier still accepted.
+
     def test_issuance_waits_for_suspension_or_replacement(self):
         for change in ("is_active=false", "password_hash='replaced'", "email='new-'||email",
                        "is_active=false,deleted_at=now(),deleted_by=id"):

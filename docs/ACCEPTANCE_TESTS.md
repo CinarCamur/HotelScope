@@ -16,6 +16,8 @@ Milestone 4.5A.1 adds eight distinct [regression tests](INTEGRITY_TESTS.md#http-
 
 Milestone 4.5B adds 34 [authenticated business checks](INTEGRITY_TESTS.md#authenticated-business-checks), including HS44C-R09 and R10. The [current inventory](INTEGRITY_TESTS.md#automated-inventory) counts each method and frontend test once. The new cases exercise real session bindings against internal services on disposable PostgreSQL 17. Business HTTP routes remain planned.
 
+Milestone 4.5C closes HS44C-R12 through [password-change checks](INTEGRITY_TESTS.md#password-change-checks) and extends [migration and recovery coverage](INTEGRITY_TESTS.md#authentication-migration-tests). The inventory grows from 536 to 556 distinct tests. React password management remains planned.
+
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the
 timeline and [isolated run instructions](INTEGRITY_TESTS.md) for reproduction.

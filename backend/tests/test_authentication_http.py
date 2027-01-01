@@ -11,7 +11,8 @@ from uuid import uuid4
 from argon2 import low_level
 from fastapi.testclient import TestClient
 
-from app.authentication import credentials, sessions
+from app.authentication import credentials, passwords, sessions
+from app.authentication.browser import csrf
 from app.authentication.throttle import Limits
 from app.business.sessions import business_engine
 from app.main import app
@@ -21,6 +22,8 @@ from tests.test_session_service import PASSWORD, SessionFixtures
 
 ORIGIN = "http://localhost:5173"
 COOKIE = "hotelscope_session"
+CHANGE = "password/change"
+REPLACEMENT = {"current_password": PASSWORD, "new_password": PASSWORD + "!"}
 HEADERS = {"Origin": ORIGIN, "X-HotelScope-Request": "1"}
 ROUTING_ERRORS = (
     ("POST", "login/", 404), ("GET", "me/", 404), ("POST", "logout/?extra=1", 404),
@@ -383,7 +386,7 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         schema = self.client.get("/openapi.json")
         self.assertTrue(all(x not in schema.text for x in (proof, secret, PASSWORD, self.current)))
         self.assertEqual(set(schema.json()["paths"]), {
-            "/health", "/auth/login", "/auth/me", "/auth/logout", "/auth/logout-all",
+            "/health", "/auth/login", "/auth/me", "/auth/logout", "/auth/logout-all", "/auth/password/change",
         })
 
     def test_normalized_throttling_and_recovery(self):
@@ -627,3 +630,213 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         self.assertTrue(json.load(conn.getresponse())["csrf_token"] == proof)
         conn.request("POST", "/api/auth/logout", "{}", headers | {"X-CSRF-Token": proof})
         self.assertEqual(conn.getresponse().status, 204)
+
+    def change_error(self, result, status):
+        self.assertEqual(result.status_code, status)
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertNotIn("set-cookie", result.headers)
+        self.assertNotIn("location", result.headers)
+        messages = {401: "Invalid credentials", 403: "Forbidden", 422: "Invalid input",
+                    429: "Too many requests", 503: "Authentication unavailable"}
+        self.assertEqual(result.json(), {"detail": messages[status]})
+
+    def test_change_without_hotels_and_fresh_login(self):
+        proof = self.start()
+        old = self.client.cookies[COOKIE]
+        self.assertEqual(self.me().json()["hotels"], [])
+        result = self.post(CHANGE, REPLACEMENT, proof)
+        self.assertEqual((result.status_code, result.content), (204, b""))
+        self.assertFalse(self.client.cookies)
+        self.assertTrue({"HttpOnly", "Max-Age=0", "Path=/", "SameSite=lax"}
+                        <= set(result.headers["set-cookie"].split("; ")))
+        self.assertEqual(self.me().status_code, 401)
+        self.assertEqual(self.me(Cookie=f"{COOKIE}={old}").status_code, 401)
+        self.assertEqual(self.post().status_code, 401)
+        fresh = self.post(data=self.data | {"password": REPLACEMENT["new_password"]})
+        self.assertEqual(fresh.status_code, 200)
+        self.assertEqual(fresh.json()["user_id"], str(self.subject))
+        self.assertTrue(fresh.json()["csrf_token"] != proof)
+
+    def test_change_nfc_equality_only_after_proof_and_policy_boundaries(self):
+        current = PASSWORD + "\u00e9"
+        self.update(password_hash=passwords._HASHER.hash(current))
+        self.data["password"] = current
+        proof = self.start()
+        self.seed_codes()
+        before = self.security_state()
+        decomposed = PASSWORD + "e\u0301"
+        for old, new, status in (
+            (PASSWORD, PASSWORD, 401), (PASSWORD, "short", 401),
+            (current, current, 422), (decomposed, current, 422), (current, decomposed, 422),
+            (current, "e\u0301" * 14, 422), (current, "z" * 129, 422),
+            (current, "  HotelScope Password ", 422), (current, " " * 15, 422),
+        ):
+            data = {"current_password": old, "new_password": new}
+            self.change_error(self.post(CHANGE, data, proof), status)
+            self.assertTrue(before == self.security_state())
+        malformed = json.dumps({"current_password": current, "new_password": "\ud800" * 15})
+        self.change_error(self.client.post("/auth/" + CHANGE, content=malformed, headers=HEADERS | {
+            "Content-Type": "application/json", "X-CSRF-Token": proof,
+        }), 422)
+        self.assertTrue(before == self.security_state())
+        self.assertFalse(self.auth.throttle._accounts)
+        data = {"current_password": decomposed, "new_password": "e\u0301" * 15}
+        self.assertEqual(self.post(CHANGE, data, proof).status_code, 204)
+        self.assertEqual(self.post(data=self.data | {"password": "\u00e9" * 15}).status_code, 200)
+
+    def test_change_strict_body_origin_and_csrf(self):
+        other = self.start()
+        self.client.cookies.clear()
+        proof = self.start()
+        before = self.security_state()
+        for headers in ({"Origin": "null"}, {"Host": "other.invalid"}, {"X-HotelScope-Request": ""},
+                        {"Origin": "http://localhost:5174"}, {"Sec-Fetch-Site": "same-site"}):
+            self.change_error(self.post(CHANGE, REPLACEMENT, proof, **headers), 403)
+        for token in (None, "wrong", other):
+            self.change_error(self.post(CHANGE, REPLACEMENT, token), 403)
+        for name in ("user_id", "session_id", "email", "role", "hotel_id"):
+            self.change_error(self.post(CHANGE, REPLACEMENT | {name: str(uuid4())}, proof), 422)
+        for field in REPLACEMENT:
+            missing = REPLACEMENT.copy()
+            del missing[field]
+            self.change_error(self.post(CHANGE, missing, proof), 422)
+            for value in (123, None, "x" * 513):
+                self.change_error(self.post(CHANGE, REPLACEMENT | {field: value}, proof), 422)
+        for content in (b"{", b'{"new_password":"a","new_password":"b"}', b" " * 16385):
+            self.change_error(self.client.post("/auth/" + CHANGE, content=content, headers=HEADERS | {
+                "Content-Type": "application/json", "X-CSRF-Token": proof,
+            }), 422)
+        self.change_error(self.post(CHANGE + "?id=x", REPLACEMENT, proof), 422)
+        slash = self.post(CHANGE + "/", REPLACEMENT, proof)
+        self.assertEqual(slash.status_code, 404)
+        self.assertFalse(slash.history)
+        self.assertTrue(before == self.security_state())
+
+    def test_change_missing_invalid_expired_and_revoked_sessions(self):
+        self.change_error(self.post(CHANGE, REPLACEMENT), 401)
+        self.change_error(self.post(CHANGE, REPLACEMENT, Cookie=f"{COOKIE}=invalid"), 401)
+        proof = self.start()
+        cookie = f"{COOKIE}={self.client.cookies[COOKIE]}"
+        self.assertEqual(self.post("logout", {}, proof).status_code, 204)
+        self.change_error(self.post(CHANGE, REPLACEMENT, proof, Cookie=cookie), 401)
+        secret, digest = sessions._generate()
+        with self.owner.begin() as conn:
+            conn.exec_driver_sql("""
+                INSERT INTO auth_sessions
+                SELECT gen_random_uuid(),%s,%s,t,t,t+interval '30 min',t+interval '8 hours',NULL,NULL
+                FROM (SELECT now()-interval '31 minutes' t) base
+            """, (self.subject, digest))
+        value = secret.get_secret_value()
+        self.change_error(self.post(CHANGE, REPLACEMENT, csrf(value), Cookie=f"{COOKIE}={value}"), 401)
+        self.assertTrue(self.state().password_hash == self.current)
+
+    def test_change_verifier_and_worker_failures(self):
+        proof = self.start()
+        self.seed_codes()
+        for invalid in ("unsupported", "x" * 129):
+            self.update(password_hash=invalid)
+            before = self.security_state()
+            self.change_error(self.post(CHANGE, REPLACEMENT, proof), 401)
+            self.assertTrue(before == self.security_state())
+        self.update(password_hash=self.current)
+        before = self.security_state()
+        native = low_level.lib
+        with patch.object(low_level, "lib", wraps=native) as binding:
+            binding.ARGON2_OK = native.ARGON2_OK
+            binding.ARGON2_VERIFY_MISMATCH = native.ARGON2_VERIFY_MISMATCH
+            binding.argon2_verify.return_value = native.ARGON2_MEMORY_ALLOCATION_ERROR
+            self.change_error(self.post(CHANGE, REPLACEMENT, proof), 503)
+            self.assertEqual(binding.argon2_verify.call_count, 1)
+        with patch.object(passwords, "_hash", side_effect=RuntimeError(PASSWORD)):
+            self.change_error(self.post(CHANGE, REPLACEMENT, proof), 503)
+        self.assertTrue(before == self.security_state())
+        self.assertEqual(self.me().status_code, 200)
+
+    def test_change_shared_throttles_and_peer_refunds(self):
+        throttle = self.auth.throttle
+        with patch.object(throttle, "clock", lambda: 0), patch.object(throttle, "limits", Limits(
+            requests=5, failures=1,
+        )):
+            proof = self.start()
+            self.client.cookies.clear()
+            second = self.start()
+            self.change_error(self.post(CHANGE, REPLACEMENT, proof), 403)
+            with patch.object(self.auth.service, "lookup", return_value=None):
+                self.change_error(self.post(CHANGE, REPLACEMENT, second), 401)
+            with patch.object(self.auth.service, "lookup", side_effect=credentials.CredentialsUnavailable()):
+                self.change_error(self.post(CHANGE, REPLACEMENT, second), 503)
+            self.assertFalse(throttle._accounts)
+            self.change_error(self.post(CHANGE, REPLACEMENT | {"current_password": PASSWORD + "?"}, second), 401)
+            blocked = self.post("logout-all", {"current_password": PASSWORD}, second)
+            self.change_error(blocked, 429)
+            self.assertEqual(blocked.headers["retry-after"], "30")
+            with patch.object(self.auth.service, "lookup") as lookup:
+                full = self.post(CHANGE, REPLACEMENT, second)
+                self.change_error(full, 429)
+                self.assertEqual(full.headers["retry-after"], "60")
+                lookup.assert_not_called()
+            self.change_error(self.post(), 429)
+            self.assertTrue(all(r.revoked_at is None for r in self.rows()))
+
+    def test_change_failed_commit_and_lost_acknowledgement(self):
+        proof = self.start()
+        self.seed_codes()
+        before = self.security_state()
+        dialect = self.engine.sync_engine.dialect
+        commit = dialect.do_commit
+        for lost in (False, True):
+            calls = 0
+
+            def interrupt(conn):
+                nonlocal calls
+                calls += 1
+                if calls != 3 or lost:
+                    commit(conn)
+                if calls == 3:
+                    raise RuntimeError(PASSWORD, proof, self.current)
+
+            with (patch.object(dialect, "do_commit", interrupt), self.assertNoLogs("app", level="DEBUG"),
+                  self.assertNoLogs("sqlalchemy.engine", level="DEBUG")):
+                self.change_error(self.post(CHANGE, REPLACEMENT, proof), 503)
+            self.assertEqual(calls, 3)
+            self.assertFalse(self.auth.throttle._accounts)
+            if not lost:
+                self.assertTrue(before == self.security_state())
+                self.assertEqual(self.me().status_code, 200)
+        self.assertEqual(self.me().status_code, 401)
+        self.assertEqual([e.event_type for e in self.events()], ["LOGIN", "PASSWORD_CHANGE"])
+        self.assertTrue(all(code.used_at or code.revoked_at for code in self.codes()))
+        self.assertEqual(self.post(data=self.data | {"password": PASSWORD + "!"}).status_code, 200)
+
+    def test_change_vite_proxy_preserves_membership(self):
+        with self.owner.begin() as conn:
+            conn.exec_driver_sql("""
+                WITH hotel AS (
+                    INSERT INTO hotels(id,name,country_code,city,timezone,created_at,updated_at)
+                    VALUES (gen_random_uuid(),'Change','TR','Synthetic','UTC',now(),now()) RETURNING id
+                )
+                INSERT INTO hotel_memberships(id,hotel_id,user_id,role_id,joined_at,created_at,updated_at)
+                SELECT gen_random_uuid(),hotel.id,%s,roles.id,now(),now(),now()
+                FROM hotel,roles WHERE code='HOTEL_MANAGER'
+            """, (self.subject,))
+        conn = http.client.HTTPConnection("frontend", 5173, timeout=8)
+        self.addCleanup(conn.close)
+        headers = HEADERS | {"Host": "localhost:5173", "Content-Type": "application/json"}
+        conn.request("POST", "/api/auth/login", json.dumps(self.data), headers)
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        identity = json.load(response)
+        self.assertEqual(len(identity["hotels"]), 1)
+        headers["Cookie"] = response.headers["Set-Cookie"].split(";")[0]
+        headers["X-CSRF-Token"] = identity["csrf_token"]
+        conn.request("POST", "/api/auth/" + CHANGE, json.dumps(REPLACEMENT), headers)
+        changed = conn.getresponse()
+        self.assertEqual((changed.status, changed.read()), (204, b""))
+        self.assertIn("Max-Age=0", changed.headers["set-cookie"])
+        self.assertEqual(changed.headers["cache-control"], "no-store")
+        conn.request("GET", "/api/auth/me", headers=headers)
+        expired = conn.getresponse()
+        expired.read()
+        self.assertEqual(expired.status, 401)
+        fresh = self.post(data=self.data | {"password": PASSWORD + "!"})
+        self.assertEqual(fresh.json()["hotels"], identity["hotels"])

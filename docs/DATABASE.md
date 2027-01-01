@@ -2,11 +2,13 @@
 
 ## Session database infrastructure
 
-Milestone 4.4A adds [revision d8b74f213ea6](../backend/alembic/versions/d8b74f213ea6_session_functions.py) above `c47f1a9e62bd`. The existing boolean cannot resolve a digest or write a session under the restricted roles. See the [function inventory and evidence contract](AUTHENTICATION.md#session-database-interface). The successor adds six auth-only definer functions and three private invoker helpers. There are now 14 functions including the original trigger function. All table, column, index, trigger, constraint, enum and ORM definitions below are unchanged.
+Milestone 4.4A adds [revision d8b74f213ea6](../backend/alembic/versions/d8b74f213ea6_session_functions.py) above `c47f1a9e62bd`. The existing boolean cannot resolve a digest or write a session under the restricted roles. See the [function inventory and evidence contract](AUTHENTICATION.md#session-database-interface). The successor adds six auth-only definer functions and three private invoker helpers. That revision has 14 functions including the original trigger function. All table, column, index, trigger, constraint, enum and ORM definitions below are unchanged.
 
 Milestone 4.4B uses this released revision for [internal sessions](AUTHENTICATION.md#internal-session-service). It adds no database objects or permissions. Authentication transactions use the existing restricted pool. Milestone 4.5B [checks the session and subject](AUTHENTICATION.md#business-transaction-authorization) with the existing boolean function on the restricted business connection. No additional privileges or schema changes are required.
 
 The [upgrade procedure](../README.md#upgrade-to-v14) preserves the parent release phase. The new verifier uses an independent copy of the historical guard with the expanded routine allowlist and three complete catalog hashes for the same [archive representations](#logical-archive-equivalence). Both revisions retain their own release and recovery checks. Only a detached seed-only disposable database may downgrade. The reverse drops just the nine new functions with RESTRICT and rechecks the staged parent.
+
+Milestone 4.5C adds [revision e2a19d3b745c](../backend/alembic/versions/e2a19d3b745c_password_change.py) immediately after the session revision. Its [password-change function](AUTHENTICATION.md#authenticated-password-change) brings the total to 15 functions and eleven released runtime executions. No tables, mappings, historical data or other runtime privileges change. The migration checks all three catalog representations, preserves release phase and permits only detached seed-only reversal.
 
 ## v1.4 database infrastructure
 
@@ -315,7 +317,7 @@ Follow the [project brief](../PROJECT.md), [analysis policy](../ARCHITECTURE.md#
 
 - **Implemented persistence.** The [SQLAlchemy models](../backend/app/models/__init__.py) and [initial revision](../backend/alembic/versions/a137d82f0c49_initial_schema.py) implement the tables, types, constraints, indexes, lookup seeds and runtime grants. Install the revision explicitly using [Migrations](../README.md#migrations).
 - **Verification.** The [isolated suite](INTEGRITY_TESTS.md#acceptance-scenario-boundaries) checks the installed schema, privileges and representative writes on PostgreSQL 17. The acceptance list below includes future work. Record actual runs separately.
-- **Future services.** Authorization, intake replay, model dispatch, reconciliation and complaint transactions describe the required backend behavior. The current HTTP API exposes health and [four authentication routes](AUTHENTICATION.md#http-contract).
+- **Future services.** Authorization, intake replay, model dispatch, reconciliation and complaint transactions describe the required backend behavior. The current HTTP API exposes health and [five authentication routes](AUTHENTICATION.md#http-contract).
 
 The first demo uses manual entry at one hotel. Hotel-scoped references prepare for multiple properties. Staff administration, feedback, assignment and SLA screens can ship separately. Live imports, multi-hotel administration, grouping, sentiment, summaries and training remain outside the demo.
 

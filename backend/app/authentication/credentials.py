@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from sqlalchemy import URL, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from .passwords import CredentialsUnavailable, _dummy_verifier, _verify_password
+from .passwords import CredentialsUnavailable, PasswordRejected, _dummy_verifier, _verify_password
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +65,8 @@ def _credential_errors[**P, T](operation: Callable[P, Awaitable[T]]) -> Callable
             return await attempt
         except InvalidCredentials:
             failure = InvalidCredentials()
+        except PasswordRejected:
+            failure = PasswordRejected()
         except Exception:
             failure = CredentialsUnavailable()
         del attempt
