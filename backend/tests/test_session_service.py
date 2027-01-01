@@ -379,7 +379,7 @@ class SessionServiceTests(SessionFixtures, unittest.IsolatedAsyncioTestCase):
         pids = set()
 
         def record(conn, cursor, sql, params, *args):
-            mutations = ("issue", "touch", "logout", "logout_all")
+            mutations = ("issue", "issue_checked", "touch", "logout", "logout_all")
             if "public.auth_password_change(" in sql or any(
                 "public.auth_session_" + name + "(" in sql for name in mutations
             ):

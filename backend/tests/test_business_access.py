@@ -88,11 +88,26 @@ class HotelFixture(unittest.IsolatedAsyncioTestCase):
                 m.Notification, m.ComplaintMention, m.ComplaintComment,
                 m.ComplaintAssignmentHistory, m.ComplaintHistory,
                 m.AIFeedback, m.AnalysisIssue, m.AnalysisStep, m.AnalysisRun, m.Complaint,
-                m.Review, m.SLAPolicy, m.ComplaintCategory, m.HotelMembership, m.Department,
+                m.Review, m.SLAPolicy, m.ComplaintCategory,
             ):
                 conn.execute(sa.delete(model).where(model.hotel_id.in_(ids)))
-            conn.execute(sa.delete(m.Hotel).where(m.Hotel.id.in_(ids)))
-            conn.execute(sa.delete(m.User).where(m.User.id.in_(self.users)))
+            # Never disable append-only evidence guards. Keep referenced
+            # employment contexts and their parents until tmpfs teardown.
+            for model, reference in (
+                (m.HotelMembership, m.AuthEvent.membership_id),
+                (m.Department, m.HotelMembership.department_id),
+            ):
+                conn.execute(sa.delete(model).where(
+                    model.hotel_id.in_(ids), ~sa.exists().where(reference == model.id),
+                ))
+            conn.execute(sa.delete(m.Hotel).where(
+                m.Hotel.id.in_(ids), ~sa.exists().where(m.AuthEvent.hotel_id == m.Hotel.id),
+            ))
+            conn.execute(sa.delete(m.User).where(
+                m.User.id.in_(self.users),
+                ~sa.exists().where(sa.or_(m.AuthEvent.subject_user_id == m.User.id,
+                                          m.AuthEvent.actor_user_id == m.User.id)),
+            ))
 
     def save(self, row):
         self.db.add(row)

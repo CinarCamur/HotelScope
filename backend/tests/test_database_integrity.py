@@ -161,7 +161,7 @@ class DatabaseIntegrityTests(unittest.TestCase):
             assert_catalog(self, conn, Base.metadata)
 
     def test_effective_runtime_privileges(self):
-        assert_privileges(self, self.db.connection(), revision="f46a7c31b902")
+        assert_privileges(self, self.db.connection(), revision="ab62d509fc81")
 
     def test_runtime_user_loads_and_restricted_fields(self):
         account_id = self.account.id

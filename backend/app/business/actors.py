@@ -32,7 +32,7 @@ def principal_id(identity: IdentityProvider) -> UUID:
     return user_id
 
 
-async def authenticated_user_id(session: AsyncSession, identity: IdentityProvider) -> UUID:
+def session_binding(session: AsyncSession, identity: IdentityProvider) -> tuple[UUID, UUID]:
     """Only the adapter from login or passive restoration carries a server binding."""
     if type(identity) is not _SessionIdentity or session.info.get(WRITER, identity) is not identity:
         raise InvalidCredentials()
@@ -41,6 +41,11 @@ async def authenticated_user_id(session: AsyncSession, identity: IdentityProvide
     if any(not isinstance(value, UUID) or value.version != 4 for value in (subject, binding)):
         raise InvalidCredentials()
 
+    return subject, binding
+
+
+async def authenticated_user_id(session: AsyncSession, identity: IdentityProvider) -> UUID:
+    subject, binding = session_binding(session, identity)
     try:
         valid = await session.scalar(
             text("SELECT public.auth_session_valid(:binding, :subject)"),

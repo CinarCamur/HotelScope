@@ -130,6 +130,10 @@ class AuthEvent(UUIDPrimaryKey, Base):
             OR (event_type NOT IN ('MEMBERSHIP_CREATE','MEMBERSHIP_CLOSE','MEMBERSHIP_REPLACE',
                                    'MEMBERSHIP_EMERGENCY','HOTEL_BOOTSTRAP','HOTEL_RECOVERY')
                 AND hotel_id IS NULL AND membership_id IS NULL)
+            OR (event_type = 'ENROLLMENT' AND hotel_id IS NOT NULL AND (
+                (membership_id IS NULL AND reason_code IS NULL)
+                OR (membership_id IS NOT NULL AND reason_code IS NOT DISTINCT FROM 'RESTORE')
+            ))
         """, name="scope"),
         CheckConstraint("""
             CASE

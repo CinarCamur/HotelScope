@@ -23,6 +23,7 @@ from tests.schema_contract import assert_privileges
 SESSIONS = "d8b74f213ea6"
 CHANGE = "e2a19d3b745c"
 CODES = "f46a7c31b902"
+ADMINISTRATION = "ab62d509fc81"
 
 
 def seed(state):
@@ -46,9 +47,10 @@ def seed(state):
             return
         case.phase("prepare")
         case.migrate(HEAD)
-        if state in ("sessions", "staged", "change", "codes"):
+        if state in ("sessions", "staged", "change", "codes", "administration"):
             with patch("sqlalchemy.create_engine", return_value=case.engine):
-                command.upgrade(Config("alembic.ini"), {"change": CHANGE, "codes": CODES}.get(state, SESSIONS))
+                revisions = {"change": CHANGE, "codes": CODES, "administration": ADMINISTRATION}
+                command.upgrade(Config("alembic.ini"), revisions.get(state, SESSIONS))
         if state != "staged":
             case.phase("release")
         with case.engine.begin() as conn:
@@ -76,7 +78,15 @@ def seed(state):
                 SELECT gen_random_uuid(),now(),gen_random_uuid(),'LOGIN','SUCCESS',id
                 FROM users WHERE email='STAFF@example.invalid'
             """)
-            if state == "codes":
+            if state == "administration":
+                conn.exec_driver_sql("""
+                    INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome,
+                                            subject_user_id,operator_ref,hotel_id)
+                    SELECT gen_random_uuid(),now(),gen_random_uuid(),'ENROLLMENT','SUCCESS',id,gen_random_uuid(),
+                           CASE WHEN scoped THEN (SELECT id FROM hotels ORDER BY id LIMIT 1) END
+                    FROM users CROSS JOIN (VALUES (true),(false)) v(scoped) WHERE email='STAFF@example.invalid'
+                """)
+            if state in ("codes", "administration"):
                 conn.exec_driver_sql("""
                     INSERT INTO auth_tokens
                     SELECT gen_random_uuid(),id,kind,sha256(uuid_send(gen_random_uuid())),
@@ -189,7 +199,7 @@ class Archive(unittest.TestCase):
             context = MigrationContext.configure(conn)
             self.assertEqual(context.get_current_revision(), self.revision)
             self.assertEqual(compare_metadata(context, Base.metadata), [])
-        if self.revision == CODES:
+        if self.revision == ADMINISTRATION:
             with patch("sqlalchemy.create_engine", return_value=engine):
                 command.check(Config("alembic.ini"))
         for role in (APP, AUTH, OPERATOR):
@@ -213,6 +223,13 @@ class Archive(unittest.TestCase):
         with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
             command.upgrade(Config("alembic.ini"), CODES)
         self.revision = CODES
+        self.verify()
+        self.upgrade_administration()
+
+    def upgrade_administration(self):
+        with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+            command.upgrade(Config("alembic.ini"), ADMINISTRATION)
+        self.revision = ADMINISTRATION
         self.verify()
 
 
@@ -312,6 +329,14 @@ class AuthenticationArchive(Archive):
                         expected_users.add(row["user_id"])
         evidence = after["auth_events"]
         new = [evidence.pop(key) for key in evidence.keys() - before["auth_events"].keys()]
+        if self.state == "administration":
+            referral, = [row for row in new if row["event_type"] == "ENROLLMENT"]
+            original, = [row for row in evidence.values() if row["event_type"] == "ENROLLMENT" and row["hotel_id"]]
+            self.assertIsNone(referral["hotel_id"])
+            self.assertEqual((referral["subject_user_id"], referral["request_id"], referral["operator_ref"],
+                              referral["reason_code"], referral["outcome"]),
+                             (original["subject_user_id"], original["request_id"], operator, "RESTORE", "SUCCESS"))
+            new.remove(referral)
         self.assertEqual(len({row["request_id"] for row in new}), 1)
         self.assertCountEqual([row["subject_user_id"] for row in new], expected_users)
         for event in new:
@@ -391,10 +416,22 @@ class Codes(AuthenticationArchive):
 
     def test_restored_codes(self):
         self.restore()
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            self.upgrade_administration()
+        self.validity(False)
+
+
+class Administration(AuthenticationArchive):
+    state = "administration"
+    revision = ADMINISTRATION
+
+    def test_restored_administration(self):
+        self.restore()
         self.validity(False)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"], ["change"], ["codes"]):
-        sys.exit("Specify v13, released, sessions, staged, change or codes")
+    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"], ["change"], ["codes"],
+                            ["administration"]):
+        sys.exit("Specify v13, released, sessions, staged, change, codes or administration")
     seed(sys.argv[1])

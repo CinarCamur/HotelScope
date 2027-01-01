@@ -84,11 +84,11 @@ class SessionService:
         async with self._sessions.begin() as session:
             # Issue first to lock both identities in database order. Never retry.
             ref = await session.scalar(text("""
-                SELECT public.auth_session_issue(
-                    :subject, :address, :expected, :digest, :previous, :request
+                SELECT public.auth_session_issue_checked(
+                    :subject, :address, :expected, :digest, :previous, :request, :generation
                 )
             """), {
-                "subject": proof.account.user_id,
+                "subject": proof.account.user_id, "generation": proof.account.generation,
                 "address": proof.address,
                 "expected": proof.account.verifier.get_secret_value(),
                 "digest": digest, "previous": previous, "request": request,

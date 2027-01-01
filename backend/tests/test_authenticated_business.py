@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import psycopg
 import sqlalchemy as sa
@@ -32,7 +32,7 @@ from app.business.reporting import ReportService
 from app.business.sessions import business_engine
 from app.business.sla_policies import PolicyService
 from app.business.work import WorkService
-from tests.isolated import check_server, check_url
+from tests.isolated import check_server, check_url, user
 from tests.test_analysis import worker
 from tests.test_business_access import HotelFixture, SyntheticIdentity
 from tests.test_intake import issue
@@ -375,7 +375,15 @@ class TransactionTests(AuthenticatedFixture):
         self.assertEqual(business_engine.pool.checkedout(), 0)
 
     async def test_deactivation_rechecks_after_target_user_wait(self):
-        # The target owns live work. Locking their user leaves the manager free to log out.
+        # Ensure the target sorts first in the ordered pair, so the manager
+        # can still log out while administration waits on the target.
+        if self.staff.user_id > self.manager.user_id:
+            person = user(f"{uuid4()}@example.invalid")
+            person.id = UUID(int=self.manager.user_id.int - 1, version=4)
+            self.users.append(self.save(person).id)
+            self.staff = self.member("STAFF", self.team, user_id=person.id)
+            self.assign["assigned_to"] = self.staff.id
+            self.db.commit()
         await WorkService(self.identity).assign(self.assign)
         before = self.evidence(m.HotelMembership)
         request = self.site | dict(membership_id=self.staff.id, reason="Departure")

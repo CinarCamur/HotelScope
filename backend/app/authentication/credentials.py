@@ -30,6 +30,7 @@ class InvalidCredentials(Exception):
 class _Account:
     user_id: UUID
     verifier: SecretStr = field(repr=False)
+    generation: int = field(default=0, repr=False)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -51,7 +52,7 @@ class _LoginProof:
         })
         if changed is not True:
             raise InvalidCredentials()
-        return _Account(self.account.user_id, self.replacement)
+        return _Account(self.account.user_id, self.replacement, self.account.generation)
 
 
 def _credential_errors[**P, T](operation: Callable[P, Awaitable[T]]) -> Callable[P, Awaitable[T]]:
@@ -100,13 +101,13 @@ def normalize_email(email: str) -> str:
 def _account(row) -> _Account | None:
     if row is None or row[0].version != 4 or not row[1]:
         return None
-    return _Account(row[0], SecretStr(row[1]))
+    return _Account(row[0], SecretStr(row[1]), row[2] if len(row) == 3 else 0)
 
 
 async def _lookup(session: AsyncSession, email: str) -> _Account | None:
     return _account((await session.execute(text("""
-        SELECT user_id, CASE WHEN octet_length(verifier) <= 128 THEN verifier END
-        FROM public.auth_lookup(CAST(:email AS text))
+        SELECT user_id, CASE WHEN octet_length(verifier) <= 128 THEN verifier END, generation
+        FROM public.auth_lookup_versioned(CAST(:email AS text))
     """), {"email": email})).one_or_none())
 
 

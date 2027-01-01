@@ -353,7 +353,21 @@ class Populated(HistoricalFixture):
         self.assertIn("Refusing populated downgrade", str(error.exception))
         self.assertEqual(state, self.state())
 
+    def historical_scope(self):
+        # Preserve the exact 4.2A comparison even though head also supports
+        # scoped operator referrals and membership reconciliation.
+        check, = [c for c in Base.metadata.tables["auth_events"].constraints if c.name == "ck_auth_events_scope"]
+        self.enterContext(patch.object(check, "sqltext", sa.text("""
+            (event_type IN ('MEMBERSHIP_CREATE','MEMBERSHIP_CLOSE','MEMBERSHIP_REPLACE',
+                            'MEMBERSHIP_EMERGENCY','HOTEL_BOOTSTRAP','HOTEL_RECOVERY')
+             AND hotel_id IS NOT NULL AND membership_id IS NOT NULL)
+            OR (event_type NOT IN ('MEMBERSHIP_CREATE','MEMBERSHIP_CLOSE','MEMBERSHIP_REPLACE',
+                                   'MEMBERSHIP_EMERGENCY','HOTEL_BOOTSTRAP','HOTEL_RECOVERY')
+                AND hotel_id IS NULL AND membership_id IS NULL)
+        """)))
+
     def test_inventory_and_metadata_parity(self):
+        self.historical_scope()
         with self.engine.connect() as conn:
             catalog = semantic_catalog(conn)
             self.assertEqual(len(catalog["columns"]), 271)  # Including Alembic
@@ -379,6 +393,7 @@ class Populated(HistoricalFixture):
 
     def test_independent_orm_ddl(self):
         """HS42C-R07. Compare server-rendered DDL, rolling back the entire alternate schema."""
+        self.historical_scope()
         with self.admin.connect() as conn:
             def definitions():
                 catalog = semantic_catalog(conn)

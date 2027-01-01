@@ -12,7 +12,7 @@ from alembic.migration import MigrationContext
 
 import provision
 from tests.isolated import check_server
-from tests.migration_recovery import CHANGE, CODES, SESSIONS, records
+from tests.migration_recovery import ADMINISTRATION, CHANGE, CODES, SESSIONS, records
 from tests.migration_safeguards import OWNER, TARGET
 from tests.migration_v14 import (
     ADMIN, APP, AUTH, ENCODING, HEAD, OPERATOR, ROUTINES, Environment, HistoricalFixture,
@@ -75,6 +75,32 @@ class Transition(Environment):
         self.phase("detach")
         offline(command.downgrade, SESSIONS, HEAD)
         self.assertEqual(before, self.state())
+
+        # Keep the exact historical round trip above. Only the newly
+        # reconstructed scope CHECK changes physical OID in this round trip.
+        offline(command.upgrade, HEAD, CODES)
+        codes = self.state()
+        offline(command.upgrade, CODES, ADMINISTRATION)
+        with self.engine.connect() as conn:
+            self.assertFalse(conn.exec_driver_sql("""
+                SELECT bool_or(has_function_privilege(role,oid,'EXECUTE'))
+                FROM pg_proc CROSS JOIN unnest(ARRAY['hotelscope_app','hotelscope_auth',
+                                                      'hotelscope_operator']) role
+                WHERE pronamespace='public'::regnamespace
+            """).scalar_one())
+        self.phase("release")
+        self.phase("verify")
+        with patch("sqlalchemy.create_engine", return_value=self.engine), self.assertRaises(sa.exc.DBAPIError):
+            command.downgrade(Config("alembic.ini"), CODES)
+        self.phase("detach")
+        offline(command.downgrade, ADMINISTRATION, CODES)
+        restored = self.state()
+        for state in (codes, restored):
+            scope, = [row for row in state["constraints"] if row.conname == "ck_auth_events_scope"]
+            state["constraints"].remove(scope)
+            state["scope"] = scope[1:]
+        self.assertEqual(codes, restored)
+        offline(command.downgrade, CODES, HEAD)
         self.migrate(TARGET)
 
 
@@ -220,6 +246,39 @@ class Codes(PopulatedSessions):
                     self.rejected(conn, """
                         SELECT auth_code_redeem(sha256('x'),'ACTIVATION',sha256('y'),'z',gen_random_uuid())
                     """, "42501")
+
+
+class Administration(PopulatedSessions):
+    def test_populated_administration_retry_and_boundaries(self):
+        self.upgrade_with_failure(CHANGE)
+        self.upgrade_with_failure(CODES)
+        with self.engine.connect() as conn:
+            before = records(conn)
+            self.assertTrue(all(before.values()))
+        self.upgrade_with_failure(ADMINISTRATION)
+        with self.engine.connect() as conn:
+            self.assertTrue(before == records(conn))
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("detach")
+        for role in (APP, AUTH, OPERATOR):
+            with self.login(role).connect() as conn:
+                assert_privileges(self, conn, revision=ADMINISTRATION, role=role)
+                self.rejected(conn, "SELECT * FROM auth_events", "42501")
+                self.rejected(conn, "SELECT activated_at FROM users", "42501")
+                self.rejected(conn, "SELECT auth_manager_count(gen_random_uuid(),gen_random_uuid())", "42501")
+                self.rejected(conn, "SELECT auth_usable(gen_random_uuid())", "42501")
+                if role != OPERATOR:
+                    self.rejected(conn, "SELECT auth_suspend(gen_random_uuid(),true,gen_random_uuid(),"
+                                  "gen_random_uuid())", "42501")
+                if role != APP:
+                    self.rejected(conn, "SELECT auth_membership_event(gen_random_uuid(),gen_random_uuid(),"
+                                  "gen_random_uuid(),false,gen_random_uuid())", "42501")
+                if role != AUTH:
+                    self.rejected(conn, "SELECT * FROM auth_lookup_versioned('x')", "42501")
+        with self.admin.begin() as conn:
+            conn.exec_driver_sql("GRANT EXECUTE ON FUNCTION auth_usable(uuid) TO hotelscope_app")
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("verify")
 
 
 class Change(PopulatedSessions):

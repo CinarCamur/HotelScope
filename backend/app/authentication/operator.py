@@ -13,6 +13,11 @@ from .sessions import _generate
 
 
 PURPOSES = {"activation": "ACTIVATION", "recovery": "PASSWORD_RESET"}
+HOTEL = ("bootstrap", "recover-hotel", "refer")
+SUSPEND = ("suspend", "emergency-suspend")
+COMMANDS = ("create", "receipt", *PURPOSES, *HOTEL, *SUSPEND, "reinstate")
+RECEIPTS = ("ACCOUNT_CREATE", "ACTIVATION_ISSUE", "RESET_ISSUE", "ENROLLMENT",
+            "HOTEL_BOOTSTRAP", "HOTEL_RECOVERY", "SUSPENSION", "RESTORATION")
 
 
 def _prompt(label):
@@ -43,6 +48,29 @@ async def _execute(action):
         target = str(subject)
         if action == "receipt":
             request = _reference("Original request UUID: ")
+        elif action in HOTEL:
+            site = _reference("Verified hotel UUID: ")
+            target += f" {site}"
+            history = 0
+            if action == "recover-hotel":
+                print("Choose an eligible person with no active membership at this hotel. "
+                      "Closed memberships are allowed. If no one qualifies, stop and escalate "
+                      "for operational review.")
+                history = int(_prompt("Verified count of all previous manager memberships: "))
+                if history < 1:
+                    raise ValueError()
+            if action != "refer":
+                target += f" no-eligible-manager {history}"
+        elif action == "reinstate":
+            suspension = _reference("Reviewed suspension request UUID: ")
+            print("Verify identity and email, resolve security restrictions, review every hotel, "
+                  "department, membership and disputed or frozen assignment. Reconcile outstanding "
+                  "work first. The existing password will work again.")
+            value = _prompt("All reviewed active membership UUIDs, comma-separated, or 'none': ").strip()
+            reviewed = [] if value == "none" else [UUID(item.strip()) for item in value.split(",")]
+            if len(set(reviewed)) != len(reviewed) or any(not key.int for key in reviewed):
+                raise ValueError()
+            target += f" {suspension} reviewed " + (",".join(map(str, reviewed)) or "none")
 
     database = os.environ["POSTGRES_DB"]
     print(f"Database {database} / employee {subject} / request {request}")
@@ -51,7 +79,7 @@ async def _execute(action):
             raise ValueError()
     if action == "create":
         verifier = await _dummy_verifier()
-    elif action in PURPOSES:
+    elif action in PURPOSES or action == "refer":
         secret, digest = _generate()
 
     password = os.environ["OPERATOR_PASSWORD"]
@@ -68,7 +96,24 @@ async def _execute(action):
         elif action == "receipt":
             result = conn.execute("SELECT public.auth_operator_receipt(%s,%s,%s)",
                                   (subject, operator, request)).fetchone()[0]
-            if result not in ("ACCOUNT_CREATE", "ACTIVATION_ISSUE", "RESET_ISSUE"):
+            if result not in RECEIPTS:
+                raise ValueError()
+        elif action == "refer":
+            if conn.execute("SELECT public.auth_refer(%s,%s,%s,%s,%s)",
+                            (subject, site, digest, operator, request)).fetchone()[0] is not True:
+                raise ValueError()
+        elif action in HOTEL:
+            member = conn.execute("SELECT public.auth_grant_manager(%s,%s,%s,%s,%s)",
+                                  (subject, site, history, operator, request)).fetchone()[0]
+            if not isinstance(member, UUID):
+                raise ValueError()
+        elif action in SUSPEND:
+            if conn.execute("SELECT public.auth_suspend(%s,%s,%s,%s)",
+                            (subject, action == "emergency-suspend", operator, request)).fetchone()[0] is not True:
+                raise ValueError()
+        elif action == "reinstate":
+            if conn.execute("SELECT public.auth_reinstate(%s,%s,%s,%s,%s)",
+                            (subject, suspension, reviewed, operator, request)).fetchone()[0] is not True:
                 raise ValueError()
         else:
             issued = conn.execute("SELECT public.auth_code_issue(%s,%s,%s,%s,%s)",
@@ -81,6 +126,14 @@ async def _execute(action):
         print("Private code:", secret.get_secret_value())
     elif action == "receipt":
         print("Recorded:", result)
+    elif action == "refer":
+        print("Private referral:", secret.get_secret_value())
+    elif action in HOTEL:
+        print("Manager membership:", member)
+    elif action in SUSPEND:
+        print("Account suspended.")
+    elif action == "reinstate":
+        print("Account reinstated. Fresh login required.")
     else:
         print("Pending identity created.")
 
@@ -93,9 +146,9 @@ async def _run(action):
 
 
 def main():
-    if (len(sys.argv) != 2 or sys.argv[1] not in ("create", "receipt", *PURPOSES)
+    if (len(sys.argv) != 2 or sys.argv[1] not in COMMANDS
             or not sys.stdin.isatty() or not sys.stdout.isatty()):
-        sys.exit("Use a private terminal with create, activation, recovery or receipt.")
+        sys.exit("Use a private terminal with one command from " + ", ".join(COMMANDS))
     try:
         asyncio.run(_run(sys.argv[1]))
     except (Exception, KeyboardInterrupt, SystemExit):

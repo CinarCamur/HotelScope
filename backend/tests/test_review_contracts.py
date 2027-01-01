@@ -92,7 +92,7 @@ class ReviewContracts(unittest.TestCase):
     def test_authentication_interface(self):
         """HS44C-R03. Check ordered argument types and effective grants on the released head."""
         guide = Path("docs/AUTHENTICATION.md").read_text(encoding="utf-8")
-        documented = set(re.findall(r"`(auth_\w+\([a-z,]*\))`", guide))
+        documented = set(re.findall(r"`(auth_\w+\([a-z,\[\]]*\))`", guide))
         owner = "hotelscope_migrator"
         engine = verified_engine(database_url.set(
             username=owner, password=os.environ["MIGRATION_PASSWORD"],
@@ -111,6 +111,13 @@ class ReviewContracts(unittest.TestCase):
         installed = []
         grants = {
             "auth_session_valid": "hotelscope_app",
+            "auth_enroll": "hotelscope_app",
+            "auth_membership_event": "hotelscope_app",
+            **dict.fromkeys(("auth_suspend", "auth_reinstate", "auth_refer", "auth_grant_manager"),
+                            "hotelscope_operator"),
+            **dict.fromkeys(("auth_manager_count", "auth_usable", "auth_unsettled", "auth_referral_key")),
+            "auth_lookup_versioned": "hotelscope_auth",
+            "auth_session_issue_checked": "hotelscope_auth",
             "auth_create_pending": "hotelscope_operator",
             "auth_operator_receipt": "hotelscope_operator",
             "auth_code_issue": "hotelscope_operator",

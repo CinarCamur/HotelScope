@@ -18,7 +18,7 @@ Milestone 4.5B adds 34 [authenticated business checks](INTEGRITY_TESTS.md#authen
 
 Milestone 4.5C closes HS44C-R12 through [password-change checks](INTEGRITY_TESTS.md#password-change-checks) and extends [migration and recovery coverage](INTEGRITY_TESTS.md#authentication-migration-tests). The inventory grows from 536 to 556 distinct tests. React password management remains planned.
 
-Milestone 4.6A adds [operator, browser and transaction tests](../backend/tests/test_account_codes.py) plus two [migration and recovery cases](INTEGRITY_TESTS.md#authentication-migration-tests). The [inventory](INTEGRITY_TESTS.md#automated-inventory) now includes 585 distinct tests.
+Milestone 4.6A adds [operator, browser and transaction tests](../backend/tests/test_account_codes.py) plus two [migration and recovery cases](INTEGRITY_TESTS.md#authentication-migration-tests). Milestone 4.6B adds [31 administration regressions](../backend/tests/test_administration.py) and two migration and recovery cases. The [inventory](INTEGRITY_TESTS.md#automated-inventory) now includes 618 distinct tests.
 
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the

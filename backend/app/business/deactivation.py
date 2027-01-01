@@ -1,6 +1,7 @@
 """Hotel-local eligibility changes affecting live and frozen work."""
 
 import logging
+from uuid import uuid4
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import DBAPIError
@@ -8,10 +9,9 @@ from sqlalchemy.exc import DBAPIError
 from app.models import Complaint, Department, HotelMembership, Review, Role, User
 from app.models.enums import ComplaintStatus as Status
 
-from . import actors
-from .actors import IdentityProvider, recheck_actor, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor, resolve_snapshot_actor
 from .errors import AccessDenied, BusinessError, Conflict, NotFound
-from .events import active_members, notify_pending
+from .events import notify_pending
 from .lifecycle import repair_links
 from .lifecycle_schemas import Deactivation, Retirement
 from .policies import ACTIONABLE, RoleCode
@@ -36,15 +36,12 @@ class DeactivationService:
             try:
                 async with write_transaction(self._identity) as session:
                     if isinstance(request, Deactivation):
-                        locked_user = await _lock_user(session, self._identity, request)
-                    actor = await resolve_actor(session, self._identity, request.hotel_id, exclusive=True)
-                    if actor.role != RoleCode.HOTEL_MANAGER:
-                        raise AccessDenied()
-                    if isinstance(request, Deactivation):
-                        if locked_user is None:
-                            raise NotFound()
-                        await _deactivate(session, actor, request, locked_user)
+                        actor, subject = await _lock_users(session, self._identity, request)
+                        await _deactivate(session, actor, request, subject)
                     else:
+                        actor = await resolve_actor(session, self._identity, request.hotel_id, exclusive=True)
+                        if actor.role != RoleCode.HOTEL_MANAGER:
+                            raise AccessDenied()
                         await _retire(session, actor, request)
                 return
             except DBAPIError as error:
@@ -53,19 +50,22 @@ class DeactivationService:
         raise BusinessError("Eligibility update failed")
 
 
-async def _lock_user(session, identity, request):
-    # Pre-scope the user lock. Recheck authority under the exclusive hotel lock.
-    subject = await actors.authenticated_user_id(session, identity)
-    allowed = active_members(request.hotel_id).where(
-        HotelMembership.user_id == subject,
-        Role.code == RoleCode.HOTEL_MANAGER, HotelMembership.department_id.is_(None),
-    ).correlate(None).exists()
-    return await session.scalar(
-        select(User.id).join(User.memberships)
-        .where(HotelMembership.id == request.membership_id,
-               HotelMembership.hotel_id == request.hotel_id, allowed)
-        .with_for_update(of=User)
-    )
+async def _lock_users(session, identity, request):
+    # Pre-scope immutable identifiers only. Both users are referenced by
+    # mandatory evidence, so acquire both before locking the hotel.
+    actor = await resolve_snapshot_actor(session, identity, request.hotel_id)
+    if actor.role != RoleCode.HOTEL_MANAGER:
+        raise AccessDenied()
+    subject = await session.scalar(select(HotelMembership.user_id).where(
+        HotelMembership.id == request.membership_id, HotelMembership.hotel_id == request.hotel_id,
+    ))
+    if subject is None:
+        raise NotFound()
+    await session.execute(select(User.id).where(User.id.in_((actor.user_id, subject)))
+                          .order_by(User.id).with_for_update())
+    if await resolve_actor(session, identity, request.hotel_id, exclusive=True) != actor:
+        raise AccessDenied()
+    return actor, subject
 
 
 def _live(hotel_id):
@@ -76,7 +76,8 @@ def _live(hotel_id):
     )
 
 
-async def _deactivate(session, actor, request, locked_user):
+async def _deactivate(session, actor, request, locked_user, *, replacement_role=None):
+    emergency = isinstance(request, Deactivation) and request.emergency
     row = (await session.execute(select(HotelMembership, Role.code).join(HotelMembership.role).where(
         HotelMembership.hotel_id == actor.hotel_id, HotelMembership.id == request.membership_id,
         HotelMembership.user_id == locked_user,
@@ -84,7 +85,10 @@ async def _deactivate(session, actor, request, locked_user):
     if row is None:
         raise NotFound()
     member, role = row
-    if not member.is_active:
+    if not member.is_active or (
+        replacement_role is not None and member.role_id == replacement_role
+        and member.department_id == request.department_id
+    ):
         raise Conflict()
 
     # Losing a reviewer can freeze a proposal even when its owner is eligible.
@@ -111,13 +115,13 @@ async def _deactivate(session, actor, request, locked_user):
         disabled_owner = ticket.assigned_to == member.id
         if not disabled_owner and ticket.status != Status.PENDING_APPROVAL:
             continue
-        if ticket.status == Status.PENDING_APPROVAL and disabled_owner and not request.emergency:
+        if ticket.status == Status.PENDING_APPROVAL and disabled_owner and not emergency:
             raise Conflict()
         # Decide before writing anything to this ticket. Only an evidence failure
         # can defer cleanup. Database and required delivery failures still abort.
         result = history[ticket.id].evaluate(ticket, instant)
         if result.timing is None:
-            if not request.emergency:
+            if not emergency:
                 raise Conflict()
             deferred.add(ticket.id)
             logger.warning("Emergency cleanup requires manager review for complaint %s", ticket.id)
@@ -136,12 +140,29 @@ async def _deactivate(session, actor, request, locked_user):
         .values(is_active=False, deactivated_at=instant,
                 updated_at=func.greatest(HotelMembership.updated_at, instant))
     )
+    replacement = None
+    if replacement_role is not None:
+        await session.flush()
+        replacement = uuid4()
+        session.add(HotelMembership(
+            id=replacement, hotel_id=actor.hotel_id, user_id=locked_user, role_id=replacement_role,
+            department_id=request.department_id, joined_at=instant, created_at=instant, updated_at=instant,
+        ))
+        await session.flush()
+
+    # Check the resulting manager set after the old row has left the unique
+    # index, before delivering notices to the resulting roster.
+    if await session.scalar(select(func.public.auth_membership_event(
+        actor.membership_id, member.id, replacement, emergency, uuid4(),
+    ))) is not True:
+        raise Conflict()
     for ticket, evidence in pending:
         await notify_pending(session, ticket, evidence.submission, evidence.submitter_user,
                              instant=instant)
     for ticket in tickets:
         if ticket.id not in deferred:
             await evaluate_locked(session, ticket, instant, strict=False, ledger=history.get(ticket.id))
+    return replacement
 
 
 async def _retire(session, actor, request):

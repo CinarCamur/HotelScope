@@ -79,6 +79,8 @@ def authentication(conn, phase, credentials):
             version = runpy.run_path("alembic/versions/e2a19d3b745c_password_change.py")
         elif installed == [("f46a7c31b902",)]:
             version = runpy.run_path("alembic/versions/f46a7c31b902_account_codes.py")
+        elif installed == [("ab62d509fc81",)]:
+            version = runpy.run_path("alembic/versions/ab62d509fc81_administration.py")
     conn.execute(version["check_revision"](version["revision" if target else "down_revision"]))
     for name, password in passwords.items():
         ensure_login(conn, name, password, create=not target)
@@ -170,6 +172,20 @@ def recover(source, credentials, destination, state, operator=None):
             UPDATE public.auth_tokens SET revoked_at = greatest(created_at, clock_timestamp())
             WHERE used_at IS NULL AND revoked_at IS NULL
         """)
+        if conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == ("ab62d509fc81",):
+            # A backup may precede use or revocation of an operator referral.
+            # Burn its correlation ID just as consumption would, without a grant.
+            conn.execute("""
+                INSERT INTO public.auth_events
+                    (id,occurred_at,request_id,event_type,outcome,reason_code,subject_user_id,operator_ref)
+                SELECT gen_random_uuid(),clock_timestamp(),e.request_id,'ENROLLMENT','SUCCESS','RESTORE',
+                       e.subject_user_id,%s
+                FROM public.auth_events e WHERE e.event_type = 'ENROLLMENT' AND e.outcome = 'SUCCESS'
+                  AND e.hotel_id IS NOT NULL AND e.reason_code IS NULL AND NOT EXISTS (
+                      SELECT FROM public.auth_events x WHERE x.subject_user_id = e.subject_user_id
+                          AND x.request_id = e.request_id AND x.outcome = 'SUCCESS' AND x.id <> e.id
+                  )
+            """, (operator,))
 
 
 def provision(phase="baseline", *args) -> None:
