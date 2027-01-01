@@ -112,10 +112,13 @@ class ReviewContracts(unittest.TestCase):
         grants = {
             "auth_session_valid": "hotelscope_app",
             "auth_create_pending": "hotelscope_operator",
+            "auth_operator_receipt": "hotelscope_operator",
+            "auth_code_issue": "hotelscope_operator",
+            "auth_code_eligible": None,
             **dict.fromkeys((
                 "auth_lookup", "auth_rehash", "auth_session_issue", "auth_session_lookup",
                 "auth_session_credential", "auth_session_touch", "auth_session_logout", "auth_session_logout_all",
-                "auth_password_change",
+                "auth_password_change", "auth_code_proof", "auth_code_redeem",
             ), "hotelscope_auth"),
             **dict.fromkeys(("auth_guard_transition", "auth_window_open", "auth_lock_session", "auth_end_sessions")),
         }

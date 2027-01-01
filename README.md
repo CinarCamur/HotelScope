@@ -16,6 +16,8 @@ HotelScope includes a React connection status page, FastAPI health endpoint, Pos
 
 **Milestone 4.5C** adds [authenticated password change](docs/AUTHENTICATION.md#authenticated-password-change). The fifth endpoint needs released `e2a19d3b745c`. See [upgrade to v1.4](#upgrade-to-v14) before enabling it. No new dependencies or configuration. Changing a password signs the account out on every device.
 
+**Milestone 4.6A** adds [operator commands, private delivery and receipts](docs/AUTHENTICATION.md#trusted-account-operations) and [employee activation and reset](docs/AUTHENTICATION.md#activation-and-reset-requests). These require released `f46a7c31b902`. No dependency or new secret is needed. An existing development installation at `d8b74f213ea6` stays there until a separately scheduled [upgrade](#upgrade-to-v14).
+
 ## Prerequisites
 
 Use Docker Desktop with Linux containers on Windows or macOS (Intel or Apple Silicon). Use Docker Engine **25.0+** for the [health check start interval](https://docs.docker.com/reference/dockerfile/#healthcheck) and Docker Compose **2.20.2+**. Check with `docker version` and `docker compose version`. No host Python, Node.js or database installation is needed.
@@ -105,7 +107,7 @@ For the Milestone 3.9D service walkthrough, see the [synthetic demonstration](do
 
 ### Migrations
 
-The repository chain is `base → a137d82f0c49` (Milestone 2, v1.2) `→ b83c29e41f06` (v1.3) `→ c47f1a9e62bd` (v1.4) `→ d8b74f213ea6` (session functions) `→ e2a19d3b745c` (password change, head). Pulling code and starting services leave each developer's installed revision unchanged. Use `current` to check it. The commands below work from the repository root in PowerShell and macOS shells. Stop at any failure.
+The repository chain is `base → a137d82f0c49` (Milestone 2, v1.2) `→ b83c29e41f06` (v1.3) `→ c47f1a9e62bd` (v1.4) `→ d8b74f213ea6` (session functions) `→ e2a19d3b745c` (password change) `→ f46a7c31b902` (account lifecycle, head). Pulling code and starting services leave each developer's installed revision unchanged. Use `current` to check it. The commands below work from the repository root in PowerShell and macOS shells. Stop at any failure.
 
 #### Fresh installation
 
@@ -129,7 +131,7 @@ Use the original project, volume and credentials. First run the [disposable test
 ```sh
 docker compose stop backend
 docker compose up -d --wait db
-docker compose build provision migrate
+docker compose build provision migrate operator
 docker compose run --rm --no-deps migrate current
 ```
 
@@ -153,12 +155,12 @@ docker compose run --rm --no-deps migrate upgrade b83c29e41f06
 
 For a fresh install or a just-upgraded v1.2 database continue here. For an existing v1.3 volume keep the same project, original credentials and database. Add independent private `AUTH_PASSWORD` and `OPERATOR_PASSWORD` settings. Confirm the intended volume, stop all writers, drain sessions and keep only the database running. **Before prepare on any populated v1.3 installation**, complete the [v1.3 backup and recovery rehearsal](#logical-recovery-for-v13-and-v14). Keep the source offline throughout.
 
-Run these commands individually in PowerShell or macOS from the repository root. Stop on error. For existing `c47f1a9e62bd` or `d8b74f213ea6` installations follow the same writer exclusion, backup, rehearsal and image rebuild precautions. If already at `e2a19d3b745c`, verify or retry an interrupted release.
+Run these commands individually in PowerShell or macOS from the repository root. Stop on error. For existing `c47f1a9e62bd`, `d8b74f213ea6` or `e2a19d3b745c` installations follow the same writer exclusion, backup, rehearsal and image rebuild precautions. If already at `f46a7c31b902`, verify or retry an interrupted release.
 
 ```sh
 docker compose stop backend
 docker compose up -d --wait db
-docker compose build provision migrate
+docker compose build provision migrate operator
 docker compose --profile tools config --quiet
 docker compose run --rm --no-deps migrate current
 ```
@@ -166,17 +168,17 @@ docker compose run --rm --no-deps migrate current
 Choose the prerequisite that matches the verified revision and phase.
 
 - At `b83c29e41f06` run `docker compose run --rm --no-deps provision python provision.py prepare`.
-- At released `c47f1a9e62bd` or `d8b74f213ea6` run `docker compose run --rm --no-deps provision python provision.py verify`. Skip prepare.
+- At released `c47f1a9e62bd`, `d8b74f213ea6` or `e2a19d3b745c` run `docker compose run --rm --no-deps provision python provision.py verify`. Skip prepare.
 - At a known staged v1.4 revision keep writers stopped and proceed directly to upgrade. Stop on an unknown phase.
 
 Apply the migration and confirm release before [verification](#verify-and-resume).
 
 ```sh
-docker compose run --rm --no-deps migrate upgrade e2a19d3b745c
+docker compose run --rm --no-deps migrate upgrade f46a7c31b902
 docker compose run --rm --no-deps provision python provision.py release
 ```
 
-Prepare validates the parent and provisions only logins and CONNECT. The upgrade from v1.3 passes through `c47f1a9e62bd` and commits staged with no runtime function execution. When upgrading a released v1.4 database, the migrator validates the existing release and grants the missing executions in the same transaction (seven from the authentication parent, one from the session revision). Release applies function execution and schema USAGE together. The setup administrator must be able to manage roles, act as the migrator and grant schema usage. Repeated normal provisioning at v1.4 verifies the released state. It will fail closed on staged or inconsistent grants.
+Prepare validates the parent and provisions only logins and CONNECT. The upgrade from v1.3 passes through `c47f1a9e62bd` and commits staged with no runtime function execution. When upgrading a released v1.4 database, the migrator validates the existing release and grants the missing executions in the same transaction (eleven from the authentication parent, five from the session revision, four from password change). Release applies function execution and schema USAGE together. The setup administrator must be able to manage roles, act as the migrator and grant schema usage. Repeated normal provisioning at v1.4 verifies the released state. It will fail closed on staged or inconsistent grants.
 
 All four explicit phases require five nonempty, distinct passwords. The setup job uses SCRAM-SHA-256 connections to check the configured administrator and each existing login against the intended database, including the application and migrator. Only prepare may create missing auth and operator logins. Existing passwords are never reset. A failed check aborts the transaction. Restore matching settings before retrying.
 
@@ -189,9 +191,9 @@ docker compose run --rm --no-deps migrate check
 docker compose run --rm --no-deps provision python provision.py verify
 ```
 
-Expect `e2a19d3b745c (head)` and successful privilege verification. See the [installed inventory](docs/DATABASE.md#session-database-infrastructure). `migrate check` must report `No new upgrade operations detected.` Stop on any difference. The [isolated checks](docs/INTEGRITY_TESTS.md#authentication-migration-tests) also compare checks, indexes, grants, routines and triggers. Compare important record counts and representative historical IDs, fingerprints and deadlines with the backup. Restart the backend with `docker compose up -d --build backend`, check `/health` and resume other writers only after successful verification.
+Expect `f46a7c31b902 (head)` and successful privilege verification. See the [installed inventory](docs/DATABASE.md#session-database-infrastructure). `migrate check` must report `No new upgrade operations detected.` Stop on any difference. The [isolated checks](docs/INTEGRITY_TESTS.md#authentication-migration-tests) also compare checks, indexes, grants, routines and triggers. Compare important record counts and representative historical IDs, fingerprints and deadlines with the backup. Restart the backend with `docker compose up -d --build backend`, check `/health` and resume other writers only after successful verification.
 
-On failure leave writers stopped, check `current` and investigate the error. A failed migration leaves its preceding committed revision. At v1.3, inspect grants and retry prepare and upgrade. If still at `c47f1a9e62bd` or `d8b74f213ea6`, check the archived phase and retry the upgrade after resolving the cause. At staged head, retry release with the original secrets. Prepared cluster logins survive migration failures. Follow the [guarded recovery rules](docs/AUTHENTICATION.md#migration-and-recovery). Resolve drift before retrying. Never stamp past a failed guard. A v1.3 downgrade is restricted to compatible seed-only disposable databases. The initial downgrade deletes application tables. Use forward repair or separately approved recovery for populated databases.
+On failure leave writers stopped, check `current` and investigate the error. A failed migration leaves its preceding committed revision. At v1.3, inspect grants and retry prepare and upgrade. If still at `c47f1a9e62bd`, `d8b74f213ea6` or `e2a19d3b745c`, check the archived phase and retry the upgrade after resolving the cause. At staged head, retry release with the original secrets. Prepared cluster logins survive migration failures. Follow the [guarded recovery rules](docs/AUTHENTICATION.md#migration-and-recovery). Resolve drift before retrying. Never stamp past a failed guard. A v1.3 downgrade is restricted to compatible seed-only disposable databases. The initial downgrade deletes application tables. Use forward repair or separately approved recovery for populated databases.
 
 #### Restore a backup
 
@@ -215,7 +217,7 @@ These commands work from the repository root in PowerShell and macOS shells. Run
 ```sh
 docker compose stop backend
 docker compose up -d --wait db
-docker compose build provision migrate
+docker compose build provision migrate operator
 docker compose --profile tools config --quiet
 docker compose run --rm --no-deps migrate current
 docker compose cp backend/archive.sh db:/tmp/archive.sh
@@ -239,18 +241,18 @@ docker compose cp ../hs_backup.dump db:/tmp/hs_incoming.dump
 docker compose exec -T db sh /tmp/archive.sh restore hs_incoming hs_restore_v13
 docker compose run --rm --no-deps provision python provision.py recover hs_restore_v13 v13
 docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 provision python provision.py prepare
-docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 migrate upgrade e2a19d3b745c
+docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 migrate upgrade f46a7c31b902
 docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_v13 provision python provision.py release
 ```
 
-**Released v1.4** (`c47f1a9e62bd`, `d8b74f213ea6` or `e2a19d3b745c`). Replace `OPERATOR_UUID` with the verified recovery operator's non-secret UUID. Recovery invalidates every unrevoked session and outstanding code and records [restore evidence](docs/AUTHENTICATION.md#restored-credentials) atomically. For a known staged archive replace `released` with `staged`, then explicitly run release on that copy before verification. Never use release to conceal unexpected grants.
+**Released v1.4** (`c47f1a9e62bd`, `d8b74f213ea6`, `e2a19d3b745c` or `f46a7c31b902`). Replace `OPERATOR_UUID` with the verified recovery operator's non-secret UUID. Recovery invalidates every unrevoked session and outstanding code and records [restore evidence](docs/AUTHENTICATION.md#restored-credentials) atomically. For a known staged archive replace `released` with `staged`, then explicitly run release on that copy before verification. Never use release to conceal unexpected grants.
 
 ```sh
 docker compose exec -T db sh /tmp/archive.sh restore hs_incoming hs_restore_released
 docker compose run --rm --no-deps provision python provision.py recover hs_restore_released released OPERATOR_UUID
 ```
 
-For a historical `c47f1a9e62bd` or `d8b74f213ea6` archive, verify its recovered release with `docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released provision python provision.py verify`, then upgrade that isolated copy with `docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released migrate upgrade e2a19d3b745c` before the head checks.
+For a historical `c47f1a9e62bd`, `d8b74f213ea6` or `e2a19d3b745c` archive, verify its recovered release with `docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released provision python provision.py verify`, then upgrade that isolated copy with `docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released migrate upgrade f46a7c31b902` before the head checks.
 
 4. Verify the copy. Substitute `hs_restore_v13` for `hs_restore_released` throughout when using the parent path.
 
@@ -261,7 +263,7 @@ docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released migrate che
 docker compose run --rm --no-deps -e POSTGRES_DB=hs_restore_released provision python provision.py verify
 ```
 
-Require the single password-change head `e2a19d3b745c`, clean metadata comparison and successful role verification. Compare historical data with the recorded source baseline and reconcile intentional revocations and new evidence separately. A failed recovery transaction leaves the copy closed. Inspect the failure and retry with corrected credentials or phase only after checking the target. A completed recovery refuses a second invocation. Use verify for subsequent checks.
+Require the single lifecycle head `f46a7c31b902`, clean metadata comparison and successful role verification. Compare historical data with the recorded source baseline and reconcile intentional revocations and new evidence separately. A failed recovery transaction leaves the copy closed. Inspect the failure and retry with corrected credentials or phase only after checking the target. A completed recovery refuses a second invocation. Use verify for subsequent checks.
 
 Keep all services stopped until later password changes, suspensions and membership restrictions have been reconciled. Require trusted account recovery wherever freshness cannot be established. A rehearsal never switches the configured database. Only after separate approval for an actual recovery may you switch the private database setting, repeat verification and resume service. Securely retire temporary archives and rehearsal copies once no longer required. See the [tested platform and regression scope](docs/INTEGRITY_TESTS.md#authentication-migration-tests).
 

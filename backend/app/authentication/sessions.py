@@ -138,6 +138,26 @@ class SessionService:
             if type(revoked) is not bool:
                 raise CredentialsUnavailable()
 
+    @_credential_errors
+    async def redeem(self, *, purpose: str, code: str, new_password: str) -> None:
+        digest = _digest(code)
+        if digest is None or purpose not in ("ACTIVATION", "PASSWORD_RESET"):
+            raise InvalidCredentials()
+        params = {"digest": digest, "purpose": purpose}
+        async with self._sessions.begin() as session:
+            proof = await session.scalar(text("SELECT public.auth_code_proof(:digest,:purpose)"), params)
+        if proof is None:
+            raise InvalidCredentials()
+        replacement = await hash_password(new_password)
+        async with self._sessions.begin() as session:
+            redeemed = await session.scalar(text("""
+                SELECT public.auth_code_redeem(:digest,:purpose,:proof,:replacement,:request)
+            """), params | {
+                "proof": proof, "replacement": replacement.get_secret_value(), "request": uuid4(),
+            })
+            if redeemed is not True:
+                raise InvalidCredentials()
+
     async def _confirm(self, secret: str | None, current_password: str):
         digest = _digest(secret)
         if digest is None:

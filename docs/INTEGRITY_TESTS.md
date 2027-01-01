@@ -1,13 +1,13 @@
 # Isolated database integrity tests
 
-Use `backend` for complete discovery at the password-change head, `safeguards` and `history` for the historical revisions and the [authentication migration tests](#authentication-migration-tests) for the v1.4 transition. Do not combine these projects with development Compose.
+Use `backend` for complete discovery at the account lifecycle head, `safeguards` and `history` for the historical revisions and the [authentication migration tests](#authentication-migration-tests) for the v1.4 transition. Do not combine these projects with development Compose.
 
 Run from the repository root with Docker Compose. Choose **one** suite per fresh project.
 Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 and v1.3 to the released password-change head, Alembic check and all [discoverable tests](#automated-inventory), including [authenticated business checks](#authenticated-business-checks), two [review contract checks](../backend/tests/test_review_contracts.py), 37 [browser and HTTP checks](#http-checks), 37 [session service checks](#session-checks), 19 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to the released account lifecycle head, Alembic check and all [discoverable tests](#automated-inventory), including [authenticated business checks](#authenticated-business-checks), two [review contract checks](../backend/tests/test_review_contracts.py), 37 [browser and HTTP checks](#http-checks), 37 [session service checks](#session-checks), 19 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -23,6 +23,8 @@ Use one fresh project per suite. The [v1.4 tests](../backend/tests/migration_v14
 | `v14.Credentials` | HS42C-R05/R06. Reject missing, empty, duplicate and stale settings. Compare state after each failure, interrupt login creation, retry all four phases and recheck release. |
 | `sessions.Transition` | [Session and password-change migrations](../backend/tests/migration_sessions.py) staged offline upgrade, release, refusal before detach and exact seed-only offline reversal. |
 | `sessions.Released` | Released populated v1.4, injected failure after revision update, rollback and retry, all table data, ACLs, drift, failed LOGIN audit and populated detach refusal. |
+| `sessions.Codes` | Interrupt the released populated password-change upgrade, compare the rollback, retry, check data, restricted callers and detach denial. Transition also tests the staged lifecycle upgrade and offline reversal. |
+| `recovery.Codes` | Restore a released lifecycle archive, verify both code purposes and all terminal states, audit and quarantine rollback, then check head. |
 | `sessions.Change` | Released populated session parent, interrupted password-change migration, exact rollback, retry, preserved rows, restricted roles, routine drift and populated detach refusal. |
 | `recovery.Change` | Restore a released password-change archive, invalidate outstanding credentials, verify the complete catalog and run the unfiltered head check. |
 | `recovery.Sessions` | Restore a released session archive. Verify invalidation, evidence, failure rollback and catalog drift before upgrading to head. |
@@ -30,9 +32,9 @@ Use one fresh project per suite. The [v1.4 tests](../backend/tests/migration_v14
 | `recovery.Parent` | HS42C-R01/R03/R11. Restore 90 historical rows including active, inactive and deleted accounts. Compare a reparsed pristine catalog, prepare, upgrade and release. Require preserved fields and null activation. |
 | `recovery.Released` | HS42C-R02/R03/R04/R12. Restore a released archive. Exercise wrong phase and interrupted invalidation, compare all rows, cancel outstanding proofs, retain terminal evidence, check read-only validity and reject altered checks, indexes, grants, routines and triggers. |
 
-The archive suites use [the same helper](../backend/archive.sh) as [developer recovery](../README.md#logical-recovery-for-v13-and-v14). Each creates a custom-format dump, transfers it through a private temporary file and restores to a separate template0 database inside its disposable cluster. The test then runs the recovery and verification functions against that copy. The source schema reparse is rolled back. The historical suites verify the restored catalog and unfiltered metadata before upgrading to head. All five archive cases were exercised with Windows PowerShell and PostgreSQL 17.12 on Linux x86-64. macOS and ARM64 remain untested.
+The archive suites use [the same helper](../backend/archive.sh) as [developer recovery](../README.md#logical-recovery-for-v13-and-v14). Each creates a custom-format dump, transfers it through a private temporary file and restores to a separate template0 database inside its disposable cluster. The test then runs the recovery and verification functions against that copy. The source schema reparse is rolled back. The historical suites verify the restored catalog and unfiltered metadata before upgrading to head. The five historical archive cases were exercised with Windows PowerShell and PostgreSQL 17.12 on Linux x86-64. The additional lifecycle case uses the same PostgreSQL 17 image and archive helper. macOS and ARM64 remain untested.
 
-The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `e2a19d3b745c` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
+The backend run stops at `b83c29e41f06` for prepare, upgrades to head, releases grants and runs `alembic current`, `heads` and an unfiltered `check` as the migrator. Expect one head at `f46a7c31b902` and no new upgrade operations. The populated v1.4 suite also compares mapped definitions and checks the five functions, four triggers and effective privileges separately.
 
 ### Automated inventory
 
@@ -40,14 +42,14 @@ Count each Python test method and each [frontend health test](../frontend/tests/
 
 | Group | Tests | Coverage |
 | --- | ---: | --- |
-| Isolated | 416 | Skipped without the integrity marker |
+| Isolated | 443 | Skipped without the integrity marker |
 | Health | 5 | Backend health checks |
 | Offline | 100 | No database required |
-| Discovery | 521 | Isolated, health and offline |
-| Opt-in | 29 | Eight historical, eleven v1.4, five session and password migration tests and five logical recovery tests |
-| Python | 550 | Discovery and opt-in across fifteen projects |
+| Discovery | 548 | Isolated, health and offline |
+| Opt-in | 31 | Eight historical, eleven v1.4, six successor migration tests and six logical recovery tests |
+| Python | 579 | Discovery and opt-in across seventeen projects |
 | Frontend | 6 | Node health tests |
-| Total | 556 | Distinct Python and frontend tests |
+| Total | 585 | Distinct Python and frontend tests |
 
 Milestone 4.4C.1 adds three isolated checks. [HS44C-R01](../backend/tests/test_session_service.py) injects Argon2 mismatch and allocation statuses through the binding for real and dummy verification. It checks sanitized outcomes, committed state, all ten worker slots, pool reuse and subsequent authentication.
 
@@ -63,7 +65,7 @@ Use a fresh shell. The commands generate test credentials in the process environ
 
 ```powershell
 $suite = 'backend'  # Select one suite from the tables above.
-if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated', 'v14.Credentials', 'sessions.Transition', 'sessions.Released', 'sessions.Change', 'recovery.Change', 'recovery.Parent', 'recovery.Released', 'recovery.Sessions', 'recovery.Staged') { throw "Unknown suite" }
+if ($suite -notin 'backend', 'safeguards', 'history', 'v14.Fresh', 'v14.RoundTrip', 'v14.Populated', 'v14.Credentials', 'sessions.Transition', 'sessions.Released', 'sessions.Change', 'sessions.Codes', 'recovery.Codes', 'recovery.Change', 'recovery.Parent', 'recovery.Released', 'recovery.Sessions', 'recovery.Staged') { throw "Unknown suite" }
 $env:INTEGRITY_ID = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_ADMIN_PASSWORD = [guid]::NewGuid().ToString('N')
 $env:INTEGRITY_APP_PASSWORD = [guid]::NewGuid().ToString('N')
@@ -124,7 +126,7 @@ try {
 (
     set -eu
     suite=backend  # Select one suite from the tables above.
-    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated|v14.Credentials|sessions.Transition|sessions.Released|sessions.Change|recovery.Change|recovery.Parent|recovery.Released|recovery.Sessions|recovery.Staged) ;; *) exit 2 ;; esac
+    case "$suite" in backend|safeguards|history|v14.Fresh|v14.RoundTrip|v14.Populated|v14.Credentials|sessions.Transition|sessions.Released|sessions.Change|sessions.Codes|recovery.Codes|recovery.Change|recovery.Parent|recovery.Released|recovery.Sessions|recovery.Staged) ;; *) exit 2 ;; esac
     export INTEGRITY_ID="$(openssl rand -hex 16)"
     export INTEGRITY_ADMIN_PASSWORD="$(openssl rand -hex 24)"
     export INTEGRITY_APP_PASSWORD="$(openssl rand -hex 24)"
@@ -159,6 +161,7 @@ try {
                     recovery.Sessions) state=sessions ;;
                     recovery.Staged) state=staged ;;
                     recovery.Change) state=change ;;
+                    recovery.Codes) state=codes ;;
                 esac
                 archive="$(mktemp)"
                 integrity_compose run --rm --no-deps -T "$@" test python -m tests.migration_recovery "$state"
@@ -202,7 +205,7 @@ fresh Python process so earlier tests cannot hide mapper warnings.
 
 ### Credential checks
 
-The backend suite includes ten [offline password tests](../backend/tests/test_passwords.py) and eleven [restricted credential tests](../backend/tests/test_credentials.py). For a focused run append `python -m unittest -v tests.test_passwords tests.test_credentials` after the test service name in the backend command. Use a fresh project for full discovery. The runner receives the disposable auth password as `AUTH_PASSWORD`. Normal backend discovery needs no operator or administrator password in the test container.
+The backend suite includes ten [offline password tests](../backend/tests/test_passwords.py) and eleven [restricted credential tests](../backend/tests/test_credentials.py). For a focused run append `python -m unittest -v tests.test_passwords tests.test_credentials` after the test service name in the backend command. Use a fresh project for full discovery. The runner receives the disposable auth password as `AUTH_PASSWORD`. The isolated test runner also receives the disposable operator password for [27 lifecycle checks](../backend/tests/test_account_codes.py). The web backend receives neither operator nor administrator credentials. For a focused run use `python -m unittest -v tests.test_account_codes`. These tests exercise a private pseudo-terminal, live Vite requests, strict admission, account history, expiry, rollback, cancellation, uncertain acknowledgements and independently observed PostgreSQL waits.
 
 The service uses real restricted connections. The guarded migrator supplies independent synthetic fixtures, checks committed evidence and holds a competing password update until PostgreSQL reports a blocked rehash. Concurrent upgrades synchronize after password verification. Commit failure and account rename exercise rollback. Synthetic identities and append-only audit evidence live until the disposable cluster is removed.
 
@@ -267,7 +270,7 @@ The HS44C backlog remains separate. 4.5A adds permanent R05 and R08 in the sessi
 - **HS44C-R04 — Direct populated upgrade.** Before a routine developer upgrade, capture every historical record and the prepared v1.3 catalog. Upgrade through both successors in one operation and inject a PostgreSQL failure after the final Alembic revision update. Require exact rollback to prepared v1.3 with no surviving successor functions, triggers or tables. Retry successfully, verify no runtime execution before release, then release and verify privileges. Compare all historical fields, require null activation on legacy users and empty authentication tables, and run an unfiltered Alembic check.
 - **HS44C-R05 — Opposite account switches.** Authenticate two users independently. Concurrently log each in with the other's previous bearer. Observe both PostgreSQL waits and verify deterministic user lock order and completion without deadlock. Exactly the two original sessions must retire and both new sessions must validate. Check the previous subject and corresponding login request ID on each replacement event. No unrelated account or session may change.
 - **HS44C-R06 — Deferred commit failure.** On disposable storage only, defer rejection of required REHASH evidence until PostgreSQL commit. Replace an existing session while upgrading a historical-cost verifier. Observe issuance before rehash with the same original verifier and request ID. Require commit rejection, unchanged verifier, timestamps, sessions and evidence, continued validity of the old bearer, no returned transport result and no automatic retry. A subsequent normal login must succeed.
-- **HS44C-R07 — Restored proofs.** Before lifecycle workflows, archive multiple affected users with active and expired sessions. Include live, expired, used and revoked examples of both activation and password-reset tokens, respecting uniqueness constraints. Invalidate every unrevoked session and every unused, unrevoked token regardless of expiry or purpose. Preserve terminal records, verifiers, activation times and historical business data. Require one RESTORE revocation event per affected session owner with one shared request UUID. Inject a recovery failure and verify complete rollback with the destination still closed.
+- **HS44C-R07 — Restored proofs.** The 4.6A archive case covers both token purposes, multiple session owners and the shared request ID. Retain the broader recommendation to archive multiple affected users with active and expired sessions. Include live, expired, used and revoked examples of both activation and password-reset tokens, respecting uniqueness constraints. Invalidate every unrevoked session and every unused, unrevoked token regardless of expiry or purpose. Preserve terminal records, verifiers, activation times and historical business data. Require one RESTORE revocation event per affected session owner with one shared request UUID. Inject a recovery failure and verify complete rollback with the destination still closed.
 - **HS44C-R08 — Lost logout-all acknowledgement.** Commit logout-all successfully, then lose the acknowledgement. Require exactly one event and all intended revocations, a sanitized `CredentialsUnavailable` result, no automatic replay and no checked-out connection. Confirm revocation by fresh lookup and require fresh credential proof for subsequent login.
 
 #### Integration follow-up

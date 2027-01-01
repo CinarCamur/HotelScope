@@ -61,7 +61,7 @@ The [note service](BUSINESS_LOGIC.md#internal-notes) implements the matrix above
 
 ## Information boundaries
 
-The [4.4A session interface](AUTHENTICATION.md#session-database-interface) gives only the authentication login access to session mutations and digest lookup. The business login can check a server-bound session UUID and user UUID through a boolean function. Existing restricted User fields and all hotel checks remain unchanged. An eligible account without memberships receives no hotel access. Operator credentials stay outside the runtime.
+The [4.4A session interface](AUTHENTICATION.md#session-database-interface) gives only the authentication login access to session mutations and digest lookup. The business login can check a server-bound session UUID and user UUID through a boolean function. Existing restricted User fields and all hotel checks remain unchanged. An eligible account without memberships receives no hotel access. Operator credentials stay outside the runtime. [Account operations](AUTHENTICATION.md#trusted-account-operations) grant no hotel authority. The operator may create a pending global user, issue or replace codes and check a specific receipt. Only the authentication service can redeem a code.
 
 The [4.5A navigation response](AUTHENTICATION.md#implemented-request-examples) rechecks the session binding on the application connection and filters eligible memberships. It grants no authority to perform business operations.
 

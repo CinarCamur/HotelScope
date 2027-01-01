@@ -12,7 +12,7 @@ from alembic.migration import MigrationContext
 
 import provision
 from tests.isolated import check_server
-from tests.migration_recovery import CHANGE, SESSIONS, records
+from tests.migration_recovery import CHANGE, CODES, SESSIONS, records
 from tests.migration_safeguards import OWNER, TARGET
 from tests.migration_v14 import (
     ADMIN, APP, AUTH, ENCODING, HEAD, OPERATOR, ROUTINES, Environment, HistoricalFixture,
@@ -39,6 +39,22 @@ class Transition(Environment):
         offline(command.upgrade, HEAD, SESSIONS)
         staged = self.state()
         offline(command.upgrade, SESSIONS, CHANGE)
+        change = self.state()
+        offline(command.upgrade, CHANGE, CODES)
+        with self.engine.connect() as conn:
+            self.assertFalse(conn.exec_driver_sql("""
+                SELECT bool_or(has_function_privilege(role,oid,'EXECUTE'))
+                FROM pg_proc CROSS JOIN unnest(ARRAY['hotelscope_app','hotelscope_auth',
+                                                      'hotelscope_operator']) role
+                WHERE pronamespace='public'::regnamespace
+            """).scalar_one())
+        self.phase("release")
+        self.phase("verify")
+        with patch("sqlalchemy.create_engine", return_value=self.engine), self.assertRaises(sa.exc.DBAPIError):
+            command.downgrade(Config("alembic.ini"), CHANGE)
+        self.phase("detach")
+        offline(command.downgrade, CODES, CHANGE)
+        self.assertEqual(change, self.state())
         self.phase("release")
         self.phase("verify")
         with patch("sqlalchemy.create_engine", return_value=self.engine), self.assertRaises(sa.exc.DBAPIError):
@@ -175,6 +191,35 @@ class Released(PopulatedSessions):
                                             digest(), self.previous, uuid4()))
             conn.exec_driver_sql("RESET ROLE")
             self.assertTrue(records(conn) == self.before, "Partial mutation after failed audit")
+
+
+class Codes(PopulatedSessions):
+    def test_released_lifecycle_upgrade(self):
+        self.upgrade_with_failure(CHANGE)
+        with self.engine.connect() as conn:
+            before = records(conn)
+            self.assertTrue(all(before.values()))
+        self.upgrade_with_failure(CODES)
+        with self.engine.connect() as conn:
+            self.assertTrue(before == records(conn))
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("detach")
+        for role in (APP, AUTH, OPERATOR):
+            with self.login(role).connect() as conn:
+                assert_privileges(self, conn, revision=CODES, role=role)
+                self.rejected(conn, "SELECT password_hash FROM users", "42501")
+                self.rejected(conn, "SELECT token_digest FROM auth_tokens", "42501")
+                self.rejected(conn, "SELECT auth_code_eligible(gen_random_uuid(),'ACTIVATION')", "42501")
+                if role != OPERATOR:
+                    self.rejected(conn, """
+                        SELECT auth_code_issue(gen_random_uuid(),'ACTIVATION',sha256('x'),
+                                               gen_random_uuid(),gen_random_uuid())
+                    """, "42501")
+                if role != AUTH:
+                    self.rejected(conn, "SELECT auth_code_proof(sha256('x'),'ACTIVATION')", "42501")
+                    self.rejected(conn, """
+                        SELECT auth_code_redeem(sha256('x'),'ACTIVATION',sha256('y'),'z',gen_random_uuid())
+                    """, "42501")
 
 
 class Change(PopulatedSessions):

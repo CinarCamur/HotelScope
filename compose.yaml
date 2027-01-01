@@ -33,6 +33,18 @@ services:
       db:
         condition: service_healthy
 
+  operator:
+    profiles: ["tools"]
+    build: ./backend
+    entrypoint: ["python", "-m", "app.authentication.operator"]
+    logging:
+      driver: none
+    environment:
+      <<: *database
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
+    volumes:
+      - ./backend/app:/app/app:ro
+
   migrate:
     profiles: ["tools"]
     build: ./backend

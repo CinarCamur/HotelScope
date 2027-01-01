@@ -387,6 +387,7 @@ class AuthenticationHTTP(SessionFixtures, unittest.TestCase):
         self.assertTrue(all(x not in schema.text for x in (proof, secret, PASSWORD, self.current)))
         self.assertEqual(set(schema.json()["paths"]), {
             "/health", "/auth/login", "/auth/me", "/auth/logout", "/auth/logout-all", "/auth/password/change",
+            "/auth/activate", "/auth/password/reset",
         })
 
     def test_normalized_throttling_and_recovery(self):

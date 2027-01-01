@@ -22,6 +22,7 @@ from tests.schema_contract import assert_privileges
 
 SESSIONS = "d8b74f213ea6"
 CHANGE = "e2a19d3b745c"
+CODES = "f46a7c31b902"
 
 
 def seed(state):
@@ -45,9 +46,9 @@ def seed(state):
             return
         case.phase("prepare")
         case.migrate(HEAD)
-        if state in ("sessions", "staged", "change"):
+        if state in ("sessions", "staged", "change", "codes"):
             with patch("sqlalchemy.create_engine", return_value=case.engine):
-                command.upgrade(Config("alembic.ini"), CHANGE if state == "change" else SESSIONS)
+                command.upgrade(Config("alembic.ini"), {"change": CHANGE, "codes": CODES}.get(state, SESSIONS))
         if state != "staged":
             case.phase("release")
         with case.engine.begin() as conn:
@@ -75,6 +76,17 @@ def seed(state):
                 SELECT gen_random_uuid(),now(),gen_random_uuid(),'LOGIN','SUCCESS',id
                 FROM users WHERE email='STAFF@example.invalid'
             """)
+            if state == "codes":
+                conn.exec_driver_sql("""
+                    INSERT INTO auth_tokens
+                    SELECT gen_random_uuid(),id,kind,sha256(uuid_send(gen_random_uuid())),
+                           now()-interval '1 day',
+                           CASE WHEN label='expired' THEN now() ELSE now()+interval '1 hour' END,
+                           CASE WHEN label='used' THEN now() END,CASE WHEN label='revoked' THEN now() END
+                    FROM users CROSS JOIN (VALUES ('ACTIVATION','live'),('ACTIVATION','used'),
+                         ('ACTIVATION','revoked'),('ACTIVATION','expired'),('PASSWORD_RESET','expired')) v(kind,label)
+                    WHERE email=CASE WHEN label='expired' THEN 'inactive@example.invalid' ELSE 'STAFF@example.invalid' END
+                """)
     finally:
         case.doClassCleanups()
 
@@ -177,7 +189,7 @@ class Archive(unittest.TestCase):
             context = MigrationContext.configure(conn)
             self.assertEqual(context.get_current_revision(), self.revision)
             self.assertEqual(compare_metadata(context, Base.metadata), [])
-        if self.revision == CHANGE:
+        if self.revision == CODES:
             with patch("sqlalchemy.create_engine", return_value=engine):
                 command.check(Config("alembic.ini"))
         for role in (APP, AUTH, OPERATOR):
@@ -194,6 +206,13 @@ class Archive(unittest.TestCase):
         with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
             command.upgrade(Config("alembic.ini"), CHANGE)
         self.revision = CHANGE
+        self.verify()
+        self.upgrade_codes()
+
+    def upgrade_codes(self):
+        with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+            command.upgrade(Config("alembic.ini"), CODES)
+        self.revision = CODES
         self.verify()
 
 
@@ -293,6 +312,7 @@ class AuthenticationArchive(Archive):
                         expected_users.add(row["user_id"])
         evidence = after["auth_events"]
         new = [evidence.pop(key) for key in evidence.keys() - before["auth_events"].keys()]
+        self.assertEqual(len({row["request_id"] for row in new}), 1)
         self.assertCountEqual([row["subject_user_id"] for row in new], expected_users)
         for event in new:
             self.assertEqual((event["event_type"], event["reason_code"], event["outcome"], event["operator_ref"]),
@@ -360,9 +380,21 @@ class Change(AuthenticationArchive):
 
     def test_restored_change(self):
         self.restore()
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            self.upgrade_codes()
+        self.validity(False)
+
+
+class Codes(AuthenticationArchive):
+    state = "codes"
+    revision = CODES
+
+    def test_restored_codes(self):
+        self.restore()
+        self.validity(False)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"], ["change"]):
-        sys.exit("Specify v13, released, sessions, staged or change")
+    if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"], ["change"], ["codes"]):
+        sys.exit("Specify v13, released, sessions, staged, change or codes")
     seed(sys.argv[1])

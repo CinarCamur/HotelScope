@@ -38,6 +38,11 @@ class PasswordChange(Confirmation):
     new_password: SecretStr = Field(max_length=512, repr=False)
 
 
+class Redemption(Empty):
+    code: SecretStr = Field(max_length=43, repr=False)
+    new_password: SecretStr = Field(max_length=512, repr=False)
+
+
 def _unique(pairs):
     if len(dict(pairs)) != len(pairs):
         raise InvalidInput()

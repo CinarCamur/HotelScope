@@ -11,7 +11,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .browser import (
     Browser, Confirmation, Empty, Forbidden, InvalidInput, Login, PasswordChange, body, csrf, require_csrf,
-    require_empty_body,
+    Redemption, require_empty_body,
 )
 from .credentials import InvalidCredentials, normalize_email
 from .navigation import navigation
@@ -139,6 +139,34 @@ async def login(request: Request, auth: Authentication = Depends(_admit)):
     response = JSONResponse({**payload, "csrf_token": csrf(secret)})
     auth.browser.cookie(response, secret)
     return response
+
+
+@router.post("/activate", status_code=204)
+async def activate(request: Request, auth: Authentication = Depends(_admit)):
+    return await _redeem(request, auth, "ACTIVATION")
+
+
+@router.post("/password/reset", status_code=204)
+async def reset(request: Request, auth: Authentication = Depends(_admit)):
+    return await _redeem(request, auth, "PASSWORD_RESET")
+
+
+async def _redeem(request: Request, auth: Authentication, purpose: str):
+    # Pre-authentication. Never read or replace the browser's existing cookie.
+    auth.throttle.request(_address(request))
+    data = await body(request, Redemption)
+    code = data.code.get_secret_value()
+    digest = _digest(code)
+    if digest is None:
+        raise InvalidInput()
+    try:
+        with auth.throttle.attempt(f"{purpose}:{digest.hex()}"):
+            await auth.service.redeem(
+                purpose=purpose, code=code, new_password=data.new_password.get_secret_value(),
+            )
+    except InvalidCredentials:
+        raise InvalidInput() from None
+    return Response(status_code=204)
 
 
 @router.get("/me")
