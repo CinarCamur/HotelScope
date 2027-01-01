@@ -80,6 +80,15 @@ class ReviewContracts(unittest.TestCase):
         published = re.findall(r"^\| ([\w-]+) \| (\d+) \|", table.split("\n### ")[0], re.MULTILINE)
         self.assertCountEqual(published, [(label, str(n)) for label, n in counts.items()])
 
+        # HS45B-R02. Compare structured group rows, without counting summary prose.
+        business = table.split("### Authenticated business checks", 1)[1].split("\n### ", 1)[0]
+        groups = Counter(
+            name.split(".")[1] for name in ordinary
+            if name.startswith(("test_authenticated_business.", "test_authorization_regressions."))
+        )
+        rows = re.findall(r"^\| (\w+) \((\d+)\) \|", business, re.MULTILINE)
+        self.assertCountEqual(rows, [(group, str(n)) for group, n in groups.items()])
+
     def test_authentication_interface(self):
         """HS44C-R03. Check ordered argument types and effective grants on the released head."""
         guide = Path("docs/AUTHENTICATION.md").read_text(encoding="utf-8")

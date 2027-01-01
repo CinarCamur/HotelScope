@@ -125,11 +125,11 @@ class AuthenticatedFixture(HotelFixture):
                 m.Notification, m.ComplaintComment, m.ComplaintMention, *extra,
             )]
 
-    def activity(self):
+    def activity(self, identity=None):
         with self.owner.connect() as conn:
             return conn.exec_driver_sql(
                 "SELECT last_seen_at, idle_expires_at FROM auth_sessions WHERE id=%s",
-                (self.identity._session_id,),
+                ((identity or self.identity)._session_id,),
             ).one()
 
     @asynccontextmanager
@@ -137,6 +137,11 @@ class AuthenticatedFixture(HotelFixture):
         model, key = row or (m.Review, self.review["review_id"])
         blocker = self.db.scalar(sa.select(sa.func.pg_backend_pid()).select_from(model)
                                  .where(model.id == key).with_for_update())
+        async with self.wait_for_blocker(operation, blocker) as waiting:
+            yield waiting
+
+    @asynccontextmanager
+    async def wait_for_blocker(self, operation, blocker):
         task = asyncio.create_task(operation)
         try:
             async with asyncio.timeout(10):

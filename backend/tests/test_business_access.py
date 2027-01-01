@@ -71,16 +71,18 @@ class HotelFixture(unittest.IsolatedAsyncioTestCase):
         self.db = self.enterContext(Session(self.owner, expire_on_commit=False))
         self.db.add_all([self.local, self.foreign])
         self.db.flush()
-        self.addCleanup(self.remove_fixtures)
+        self.addCleanup(self.remove_fixtures, (self.local.id, self.foreign.id))
         self.now = self.db.scalar(sa.select(sa.func.clock_timestamp()))
         self.roles = dict(self.db.execute(sa.select(m.Role.code, m.Role.id)).all())
         self.source = self.db.scalar(sa.select(m.ReviewSource.id).where(
             m.ReviewSource.code == "IN_PERSON",
         ))
 
-    def remove_fixtures(self):
-        ids = (self.local.id, self.foreign.id)
+    def remove_fixtures(self, ids):
         self.db.rollback()
+        self.delete_committed_fixtures(ids)
+
+    def delete_committed_fixtures(self, ids):
         with self.owner.begin() as conn:
             for model in (
                 m.Notification, m.ComplaintMention, m.ComplaintComment,

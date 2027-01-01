@@ -7,7 +7,7 @@ Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all [discoverable tests](#automated-inventory), including 30 [authenticated business checks](#authenticated-business-checks), two [review contract checks](../backend/tests/test_review_contracts.py), 29 [browser and HTTP checks](#http-checks), 28 [session service checks](#session-checks), 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all [discoverable tests](#automated-inventory), including [authenticated business checks](#authenticated-business-checks), two [review contract checks](../backend/tests/test_review_contracts.py), 29 [browser and HTTP checks](#http-checks), 28 [session service checks](#session-checks), 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -38,14 +38,14 @@ Count each Python test method and each [frontend health test](../frontend/tests/
 
 | Group | Tests | Coverage |
 | --- | ---: | --- |
-| Isolated | 389 | Skipped without the integrity marker |
+| Isolated | 398 | Skipped without the integrity marker |
 | Health | 5 | Backend health checks |
 | Offline | 100 | No database required |
-| Discovery | 494 | Isolated, health and offline |
+| Discovery | 503 | Isolated, health and offline |
 | Opt-in | 27 | Eight historical, eleven v1.4, four session migration and four logical recovery tests |
-| Python | 521 | Discovery and opt-in across thirteen projects |
+| Python | 530 | Discovery and opt-in across thirteen projects |
 | Frontend | 6 | Node health tests |
-| Total | 527 | Distinct Python and frontend tests |
+| Total | 536 | Distinct Python and frontend tests |
 
 Milestone 4.4C.1 adds three isolated checks. [HS44C-R01](../backend/tests/test_session_service.py) injects Argon2 mismatch and allocation statuses through the binding for real and dummy verification. It checks sanitized outcomes, committed state, all ten worker slots, pool reuse and subsequent authentication.
 
@@ -230,7 +230,7 @@ HS45A-R10 remains deferred under the [frontend contract decision](AUTHENTICATION
 
 ### Authenticated business checks
 
-Milestone 4.5B adds 34 isolated methods in [test_authenticated_business.py](../backend/tests/test_authenticated_business.py). Append `python -m unittest -v tests.test_authenticated_business` after the test service name in the backend block for a focused run. Use the same guarded disposable setup and cleanup. The tests use login and passive restoration under the restricted authentication role. Only the migrator arranges fixture state. Accounts referenced by append-only authentication evidence remain until project teardown.
+Milestone 4.5B introduced [authenticated business tests](../backend/tests/test_authenticated_business.py). Milestone 4.5B.1 adds [authorization regressions](../backend/tests/test_authorization_regressions.py). For a focused run append `python -m unittest -v tests.test_authenticated_business tests.test_authorization_regressions` after the test service name in the backend block. Use the same guarded disposable setup and cleanup. The tests use login and passive restoration under the restricted authentication role. Only the migrator arranges fixture state. Accounts referenced by append-only authentication evidence remain until project teardown. The [inventory contract](../backend/tests/test_review_contracts.py) checks each group below against discovery.
 
 | Group | Permanent evidence |
 | --- | --- |
@@ -238,6 +238,13 @@ Milestone 4.5B adds 34 isolated methods in [test_authenticated_business.py](../b
 | SnapshotTests (4) | **HS44C-R10 closed.** Verify read-only REPEATABLE READ, one transaction and one session check. Revoke independently after authorization and hide the review. Use `last_7` to include setup across UTC midnight. Require the original workload and intake, rejection on a fresh report and changed data with a fresh login. Check activity timestamps, SQL shapes, departmental scope, bounded evidence batches and query budget. Fail the actor query and require a sanitized error without retry. |
 | AuthorizationTests (8) | Reject cached UUIDs, synthetic adapters, credential proofs and mismatched pairs. Exercise zero and multiple hotels, current role, inactive scopes, disabled accounts, eviction, replay, redaction, storage failures and revocation across human service boundaries. |
 | WorkflowTests (5) | Require independent critical approval, enforce route and inbox visibility, manage policy and eligibility, reconcile and evaluate mock analysis and preserve worker and evaluator execution after logout. |
+| FixtureCleanupTests (1) | **HS45B-R01.** Fail a flush after committed setup. Require only the original failure, removal of both hotels and dependent rows, unrelated data and login evidence preserved, and reusable engines. |
+| WriteBoundaryTests (4) | **HS45B-R03, R04, R06, R09.** Exercise deferred COMMIT rejection, logout while a complaint key blocks intake, cancellation inside the final validity query and logout after final authorization. |
+| AuthorityTests (4) | **HS45B-R05, R07, R08.** Cover emergency manager self-deactivation, department reporting across logout and transfer, missing human identities and per-attempt writer binding. |
+
+**Deferred rejection.** The verified disposable migrator installs a uniquely named, initially deferred constraint trigger and function for one synthetic complaint's assignment notification. PostgreSQL deliberately raises SQLSTATE 40001 during each actual COMMIT. This tests retry handling without establishing a naturally occurring serialization conflict. The test drops both objects in a `finally` block and repeats the assignment successfully. The earlier pre-commit statement and lost acknowledgement tests remain separate.
+
+**Observation boundary.** The [approved write boundary](AUTHENTICATION.md#business-transaction-authorization) allows an authorized assignment to commit once if independent logout commits after the final successful session observation. Subsequent calls reject that session. Revocation visible at the required check still rolls back the whole operation.
 
 **Terminal retry errors.** For the shared writer and the work, lifecycle, deactivation, policy and intake loops, inject psycopg 40001 and 40P01 errors at the final `auth_session_valid` query after real writes. SQLAlchemy wraps each injected error with the actual query parameters. Check three independently authorized transactions, complete rollback, pool cleanup and a terminal business error with no driver context, cause or custom attributes. These twelve subtests count as one method.
 
