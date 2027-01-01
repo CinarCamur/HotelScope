@@ -10,7 +10,7 @@ from app.models import AIFeedback, AnalysisIssue, AnalysisStep, Complaint, Revie
 from app.models.enums import FeedbackType, SeverityLevel, StepStatus
 
 from .access import visible_complaint
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .classification import validate_route
 from .errors import AccessDenied, InvalidInput, NotFound
 from .policies import RoleCode
@@ -108,6 +108,7 @@ class FeedbackService:
                 if not await session.scalar(ticket.with_for_update(of=Complaint)):
                     raise NotFound()
             await validate_route(session, actor.hotel_id, request.corrected_department_id, None)
+            await recheck_actor(session, actor)
             feedback = AIFeedback(
                 **request.model_dump(exclude={"analysis_step_id"}), analysis_step_id=step.id,
                 review_id=review_id, reviewed_by=actor.membership_id,
@@ -117,4 +118,4 @@ class FeedbackService:
             await session.flush()
             return feedback.id
 
-        return await run_write(operation)
+        return await run_write(operation, identity=self.identity)

@@ -12,7 +12,7 @@ from app.models import (
 from app.models.enums import ComplaintStatus
 
 from .access import visible_complaint
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .discussion_schemas import (
     AddNote, DiscussionLookup, DiscussionPage, EditNote, Note, NoteCursor, NoteLookup,
 )
@@ -129,11 +129,12 @@ class DiscussionService:
                 return await _save(session, actor, request, note)
             if status not in ACTIONABLE:
                 raise Conflict()
+            await recheck_actor(session, actor)
             instant = await _next_version(session, note)
             await _update(session, note, instant, deleted_at=None if restore else instant,
                           deleted_by=None if restore else actor.membership_id)
 
-        return await run_write(operation)
+        return await run_write(operation, identity=self._identity)
 
 
 async def _lock_parent(session, actor, complaint_id):
@@ -220,6 +221,7 @@ async def _save(session, actor, request, note):
     desired = set(request.mentions)
     additions = desired - existing.keys()
     await _validate_targets(session, actor, additions)
+    await recheck_actor(session, actor)
     instant = await _next_version(session, note)
     if note is None:
         note = ComplaintComment(hotel_id=actor.hotel_id, complaint_id=request.complaint_id,

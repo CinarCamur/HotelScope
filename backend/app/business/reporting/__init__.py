@@ -155,6 +155,8 @@ class ReportService:
         try:
             async with sessions.begin() as session:
                 result = await _report(session, self.identity, request)
+            return result
         except DBAPIError:
-            raise BusinessError("Report unavailable") from None
-        return result
+            # Discard the driver context and its bound subject before raising.
+            pass
+        raise BusinessError("Report unavailable")

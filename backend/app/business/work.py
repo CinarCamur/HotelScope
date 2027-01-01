@@ -11,13 +11,13 @@ from app.models import AnalysisIssue, Complaint, ComplaintHistory, HotelMembersh
 from app.models.enums import ComplaintEventType
 
 from .access import visible_complaint
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .classification import evidence, policy_snapshot, validate_route
 from .errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFound
 from .events import append_history, eligible_owners, notify_managers, notify_owner, update_snapshot
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
 from .queues import event_number, linked_issue
-from .sessions import sessions
+from .sessions import write_transaction
 from .sla_alerts import evaluate_locked
 from .work_schemas import Assignment, Change, ChangeReceipt, Classification, Routing
 
@@ -45,11 +45,12 @@ class WorkService:
     async def _execute(self, request: Change, *, advisory: bool = False) -> ChangeReceipt:
         # Only retry known rolled-back transactions. The original expected
         # sequence is mandatory on every attempt, including a client retry.
-        for attempt in range(3):
+        for _ in range(3):
             try:
-                async with sessions.begin() as session:
+                async with write_transaction(self._identity) as session:
                     actor = await resolve_actor(session, self._identity, request.hotel_id)
                     ticket = await _lock(session, actor, request)
+                    await recheck_actor(session, actor)
                     scope = ComplaintScope(ticket.hotel_id, ticket.department_id,
                                            ticket.assigned_to, ticket.status)
                     instant = await session.scalar(select(func.clock_timestamp()))
@@ -79,8 +80,9 @@ class WorkService:
                     result = ChangeReceipt(complaint_id=ticket.id, event_number=number)
                 return result
             except DBAPIError as error:
-                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001") or attempt == 2:
-                    raise BusinessError("Complaint update failed") from None
+                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001"):
+                    break
+        raise BusinessError("Complaint update failed")
 
 
 async def _lock(session: AsyncSession, actor: Actor, request: Change) -> Complaint:

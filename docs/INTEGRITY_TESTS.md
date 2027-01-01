@@ -7,7 +7,7 @@ Repeat the whole shell block with a new ID for each remaining suite.
 
 | Suite | Execution and expected coverage |
 | --- | --- |
-| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all [discoverable tests](#automated-inventory), including two [review contract checks](../backend/tests/test_review_contracts.py), 29 [browser and HTTP checks](#http-checks), 28 [session service checks](#session-checks), 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
+| `backend` | Fresh upgrade through v1.2 and v1.3 to the released session head, Alembic check and all [discoverable tests](#automated-inventory), including 30 [authenticated business checks](#authenticated-business-checks), two [review contract checks](../backend/tests/test_review_contracts.py), 29 [browser and HTTP checks](#http-checks), 28 [session service checks](#session-checks), 18 [session tests](../backend/tests/test_session_functions.py), 21 [credential checks](#credential-checks), seven [authentication ORM tests](../backend/tests/test_authentication_models.py), 11 [acceptance workflows](ACCEPTANCE_TESTS.md), 30 [reporting checks](#reporting-checks), 31 [analysis checks](#analysis-checks), 35 [discussion and inbox checks](#discussion-and-inbox-checks), 15 [clock](../backend/tests/test_sla.py), 33 [SLA service](../backend/tests/test_sla_services.py), 21 [historical evidence](../backend/tests/test_evidence.py), 29 [lifecycle integration](../backend/tests/test_lifecycle.py), six [lifecycle rule](../backend/tests/test_lifecycle_rules.py), 31 [database](../backend/tests/test_database_integrity.py), 16 [business access](../backend/tests/test_business_access.py), 24 [intake](../backend/tests/test_intake.py), 25 [complaint work](../backend/tests/test_work.py), six [intake request](../backend/tests/test_intake_requests.py) and five [work rule](../backend/tests/test_work_rules.py) tests |
 | `safeguards` | Seven [opt-in tests](../backend/tests/migration_safeguards.py) including 64 drift rejections across the two revisions and a seed-only downgrade and reinstall |
 | `history` | One [opt-in regression](../backend/tests/migration_history.py) covering a populated parent, failure, rollback, retry and populated downgrade refusal |
 
@@ -38,14 +38,14 @@ Count each Python test method and each [frontend health test](../frontend/tests/
 
 | Group | Tests | Coverage |
 | --- | ---: | --- |
-| Isolated | 355 | Skipped without the integrity marker |
+| Isolated | 389 | Skipped without the integrity marker |
 | Health | 5 | Backend health checks |
 | Offline | 100 | No database required |
-| Discovery | 460 | Isolated, health and offline |
+| Discovery | 494 | Isolated, health and offline |
 | Opt-in | 27 | Eight historical, eleven v1.4, four session migration and four logical recovery tests |
-| Python | 487 | Discovery and opt-in across thirteen projects |
+| Python | 521 | Discovery and opt-in across thirteen projects |
 | Frontend | 6 | Node health tests |
-| Total | 493 | Distinct Python and frontend tests |
+| Total | 527 | Distinct Python and frontend tests |
 
 Milestone 4.4C.1 adds three isolated checks. [HS44C-R01](../backend/tests/test_session_service.py) injects Argon2 mismatch and allocation statuses through the binding for real and dummy verification. It checks sanitized outcomes, committed state, all ten worker slots, pool reuse and subsequent authentication.
 
@@ -228,9 +228,22 @@ Milestone 4.5A.1 adds seven isolated methods and one offline method to the 485-t
 
 HS45A-R10 remains deferred under the [frontend contract decision](AUTHENTICATION.md#http-contract). The existing OpenAPI route and redaction check remains active.
 
+### Authenticated business checks
+
+Milestone 4.5B adds 34 isolated methods in [test_authenticated_business.py](../backend/tests/test_authenticated_business.py). Append `python -m unittest -v tests.test_authenticated_business` after the test service name in the backend block for a focused run. Use the same guarded disposable setup and cleanup. The tests use login and passive restoration under the restricted authentication role. Only the migrator arranges fixture state. Accounts referenced by append-only authentication evidence remain until project teardown.
+
+| Group | Permanent evidence |
+| --- | --- |
+| TransactionTests (17) | **HS44C-R09 closed.** Observe the review lock through `pg_blocking_pids`, commit independent logout, check the same business PID and transaction after the wait and require no DML or changed evidence. Raise PostgreSQL 40001 in a separate statement after delivery flush and before COMMIT. Change the role and verify fresh session and actor checks. Revoke between 40P01 attempts. Revoke while deactivation waits for the target user and while manual restart waits for the analysis run. Cover hotel and replay waits, expiry, scope and login replacement, logout-all, cancellation, late rollback and lost acknowledgement. |
+| SnapshotTests (4) | **HS44C-R10 closed.** Verify read-only REPEATABLE READ, one transaction and one session check. Revoke independently after authorization and hide the review. Use `last_7` to include setup across UTC midnight. Require the original workload and intake, rejection on a fresh report and changed data with a fresh login. Check activity timestamps, SQL shapes, departmental scope, bounded evidence batches and query budget. Fail the actor query and require a sanitized error without retry. |
+| AuthorizationTests (8) | Reject cached UUIDs, synthetic adapters, credential proofs and mismatched pairs. Exercise zero and multiple hotels, current role, inactive scopes, disabled accounts, eviction, replay, redaction, storage failures and revocation across human service boundaries. |
+| WorkflowTests (5) | Require independent critical approval, enforce route and inbox visibility, manage policy and eligibility, reconcile and evaluate mock analysis and preserve worker and evaluator execution after logout. |
+
+**Terminal retry errors.** For the shared writer and the work, lifecycle, deactivation, policy and intake loops, inject psycopg 40001 and 40P01 errors at the final `auth_session_valid` query after real writes. SQLAlchemy wraps each injected error with the actual query parameters. Check three independently authorized transactions, complete rollback, pool cleanup and a terminal business error with no driver context, cause or custom attributes. These twelve subtests count as one method.
+
 ### Review regression backlog
 
-The HS44C backlog remains separate. 4.5A adds permanent R05 and R08 in the session service tests and R11 in the HTTP suite. R06 has driver-level commit rejection and lost acknowledgement coverage for replacement with rehash. The deferred database evidence rejection remains open. R04 and R07 retain their migration and recovery scope. R09 and R10 belong to 4.5B, R12 to password replacement. The 4.4C review exercised R04, R05, R06 and R08 as temporary probes and checked the database primitives for R09 and R10. These probes do not count toward the [automated inventory](#automated-inventory). Use isolated storage and synthetic data for every scenario. See the [authentication delivery gates](AUTHENTICATION.md#delivery-and-acceptance).
+The HS44C backlog remains separate. 4.5A adds permanent R05 and R08 in the session service tests and R11 in the HTTP suite. R06 has driver-level commit rejection and lost acknowledgement coverage for replacement with rehash. The deferred database evidence rejection remains open. R04 and R07 retain their migration and recovery scope. [R09 and R10](#authenticated-business-checks) are closed by 4.5B. R12 remains reserved for password replacement. The 4.4C review exercised R04, R05, R06 and R08 as temporary probes and checked the database primitives for R09 and R10. These probes do not count toward the [automated inventory](#automated-inventory). Use isolated storage and synthetic data for every scenario. See the [authentication delivery gates](AUTHENTICATION.md#delivery-and-acceptance).
 
 #### Database and session follow-up
 
@@ -242,8 +255,8 @@ The HS44C backlog remains separate. 4.5A adds permanent R05 and R08 in the sessi
 
 #### Integration follow-up
 
-- **HS44C-R09 — Business lock waits (4.5).** Through the trusted adapter authorize a protected operation, observe it blocked on an independent business row and commit revocation during the wait. Recheck on the same business connection after the wait. Deny the mutation with no partial business, history or notification writes. On a qualifying transaction retry repeat both session and actor validation. Reject fallback to an injected principal or cached UUID.
-- **HS44C-R10 — Reporting snapshot (4.5).** Authorize a report inside its read-only repeatable-read transaction, then revoke independently. Verify authorization and data share the pinned snapshot, the already authorized report can finish under snapshot rules and a fresh report fails. Require no activity renewal and no direct authentication-table access.
+- **HS44C-R09 — Business lock waits (closed in 4.5B).** Through the trusted adapter authorize a protected operation, observe it blocked on an independent business row and commit revocation during the wait. Recheck on the same business connection after the wait. Deny the mutation with no partial business, history or notification writes. On a qualifying transaction retry repeat both session and actor validation. Reject fallback to an injected principal or cached UUID.
+- **HS44C-R10 — Reporting snapshot (closed in 4.5B).** Authorize a report inside its read-only repeatable-read transaction, then revoke independently. Verify authorization and data share the pinned snapshot, the already authorized report can finish under snapshot rules and a fresh report fails. Require no activity renewal and no direct authentication-table access.
 - **HS44C-R11 — HTTP failures and delivery (4.5).** Exercise success, incorrect proof, native verification failure, storage timeout, commit failure, uncertain commit and cancellation. Require generic 401 for invalid proof and sanitized 503 for operational failures, with separate accounting. Deliver cookies only after confirmed commit. Release no bearer on failed or uncertain issuance. Verify validation responses and logs omit submitted credentials and verifiers. Prevent automatic replay of failed mutations.
 - **HS44C-R12 — Password replacement.** During password-change implementation, race an old-password login against replacement with multiple devices and outstanding proofs. Under the required locks revalidate the current password proof and original verifier. Enforce new-password policy. Commit the new verifier, revocation of every prior session including the initiating device, cancellation of outstanding activation and reset codes and attributed evidence together. Old proof cannot commit a login after replacement. Inject failure and require the original credential and entire session state to survive. After success require fresh authentication.
 

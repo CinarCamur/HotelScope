@@ -11,14 +11,14 @@ from app.models import Complaint, ComplaintHistory, Review, ReviewSource
 from app.models.enums import ComplaintEventType, ComplaintStatus, SeverityLevel
 
 from .access import _receipt
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .classification import policy_snapshot, validate_route
 from .errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFound
 from .events import append_history, notify_managers
 from .intake_requests import AddComplaint, ManualComplaint, SubmitReview, fingerprint
 from .policies import Actor, RoleCode
 from .schemas import ComplaintSummary, IntakeReceipt, ReviewLookup, ReviewStatus
-from .sessions import sessions
+from .sessions import write_transaction
 
 _RESERVATIONS = {
     "uq_reviews_hotel_id_idempotency_key",
@@ -42,7 +42,7 @@ class IntakeService:
         transient_retries = 2
         while True:
             try:
-                async with sessions.begin() as session:
+                async with write_transaction(self._identity) as session:
                     actor = await resolve_actor(session, self._identity, request.hotel_id)
                     if isinstance(request, SubmitReview):
                         result = await _submit(session, actor, request, lookup_only)
@@ -59,7 +59,8 @@ class IntakeService:
                 elif state in ("40P01", "40001") and transient_retries:
                     transient_retries -= 1
                 else:
-                    raise BusinessError("Intake persistence failed") from None
+                    break
+        raise BusinessError("Intake persistence failed")
 
 
 async def _owns_reservation(session: AsyncSession, actor: Actor, request: SubmitReview) -> bool:
@@ -116,6 +117,7 @@ async def _submit(
                 Complaint.is_intake,
             ).order_by(Complaint.id).with_for_update()
         )).all()
+        await recheck_actor(session, actor)
         if items.keys() != {ticket.manual_request_key for ticket in tickets}:
             raise Conflict()
         for ticket in tickets:
@@ -137,6 +139,7 @@ async def _submit(
         # The shared hotel lock keeps these selections stable through insertion.
         for item in request.complaints:
             await validate_route(session, actor.hotel_id, item.department_id, item.category_id)
+        await recheck_actor(session, actor)
         instant = await session.scalar(select(func.clock_timestamp()))
         review = Review(**original, created_by=actor.membership_id, created_at=instant)
         session.add(review)
@@ -167,6 +170,7 @@ async def _add(
         Complaint.hotel_id == actor.hotel_id, Complaint.review_id == review,
         Complaint.manual_request_key == item.manual_request_key,
     ).with_for_update())
+    await recheck_actor(session, actor)
     if ticket is not None:
         _verify_replay(ticket, item, actor, is_intake=False)
         if ticket.deleted_at is not None:

@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
 from app import models as m
+from app.business import actors
 from app.business.access import AccessService
 from app.business.actors import resolve_actor
 from app.business.errors import AccessDenied, Conflict, InvalidInput, NotFound
@@ -33,7 +34,7 @@ def service(member):
 
 
 @unittest.skipUnless(RUN_ID, "Requires compose.integrity.yaml")
-class BusinessFixture(unittest.IsolatedAsyncioTestCase):
+class HotelFixture(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         check_url(business_engine.url, "hotelscope_app")
@@ -127,6 +128,22 @@ class BusinessFixture(unittest.IsolatedAsyncioTestCase):
         member.is_active = False
         member.deactivated_at = self.now
         self.db.flush()
+
+
+class BusinessFixture(HotelFixture):
+    """Only historical service tests substitute the global identity check."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        authenticate = actors.authenticated_user_id
+
+        async def synthetic(session, identity):
+            if type(identity) is SyntheticIdentity:
+                return actors.principal_id(identity)
+            return await authenticate(session, identity)
+
+        cls.enterClassContext(patch.object(actors, "authenticated_user_id", synthetic))
 
 
 class BusinessAccessTests(BusinessFixture):

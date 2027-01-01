@@ -10,11 +10,11 @@ from sqlalchemy.exc import DBAPIError
 from app.models import SLAPolicy
 from app.models.enums import ComplaintType, SeverityLevel
 
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .errors import AccessDenied, BusinessError, Conflict
 from .policies import RoleCode
 from .schemas import Lookup
-from .sessions import sessions
+from .sessions import write_transaction
 
 
 class PolicyChange(Lookup):
@@ -40,9 +40,9 @@ class PolicyService:
 
     async def replace(self, data: dict) -> UUID:
         request = PolicyChange.parse(data)
-        for attempt in range(3):
+        for _ in range(3):
             try:
-                async with sessions.begin() as session:
+                async with write_transaction(self._identity) as session:
                     actor = await resolve_actor(session, self._identity, request.hotel_id, exclusive=True)
                     if actor.role != RoleCode.HOTEL_MANAGER:
                         raise AccessDenied()
@@ -51,6 +51,7 @@ class PolicyService:
                         SLAPolicy.severity == request.severity,
                         SLAPolicy.complaint_type == request.complaint_type,
                     ).with_for_update())
+                    await recheck_actor(session, actor)
                     if (old.id if old else None) != request.expected_policy_id:
                         raise Conflict()
                     instant = await session.scalar(select(func.clock_timestamp()))
@@ -68,5 +69,6 @@ class PolicyService:
                     result = policy.id
                 return result
             except DBAPIError as error:
-                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001") or attempt == 2:
-                    raise BusinessError("Policy update failed") from None
+                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001"):
+                    break
+        raise BusinessError("Policy update failed")

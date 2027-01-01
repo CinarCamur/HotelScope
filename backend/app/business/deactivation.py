@@ -8,13 +8,14 @@ from sqlalchemy.exc import DBAPIError
 from app.models import Complaint, Department, HotelMembership, Review, Role, User
 from app.models.enums import ComplaintStatus as Status
 
-from .actors import IdentityProvider, principal_id, resolve_actor
+from . import actors
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .errors import AccessDenied, BusinessError, Conflict, NotFound
 from .events import active_members, notify_pending
 from .lifecycle import repair_links
 from .lifecycle_schemas import Deactivation, Retirement
 from .policies import ACTIONABLE, RoleCode
-from .sessions import sessions
+from .sessions import write_transaction
 from .sla_alerts import evaluate_locked, ledgers
 
 logger = logging.getLogger(__name__)
@@ -31,9 +32,9 @@ class DeactivationService:
         await self._execute(Retirement.parse(data))
 
     async def _execute(self, request: Deactivation | Retirement) -> None:
-        for attempt in range(3):
+        for _ in range(3):
             try:
-                async with sessions.begin() as session:
+                async with write_transaction(self._identity) as session:
                     if isinstance(request, Deactivation):
                         locked_user = await _lock_user(session, self._identity, request)
                     actor = await resolve_actor(session, self._identity, request.hotel_id, exclusive=True)
@@ -44,17 +45,19 @@ class DeactivationService:
                             raise NotFound()
                         await _deactivate(session, actor, request, locked_user)
                     else:
-                        await _retire(session, request)
+                        await _retire(session, actor, request)
                 return
             except DBAPIError as error:
-                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001") or attempt == 2:
-                    raise BusinessError("Eligibility update failed") from None
+                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001"):
+                    break
+        raise BusinessError("Eligibility update failed")
 
 
 async def _lock_user(session, identity, request):
     # Pre-scope the user lock. Recheck authority under the exclusive hotel lock.
+    subject = await actors.authenticated_user_id(session, identity)
     allowed = active_members(request.hotel_id).where(
-        HotelMembership.user_id == principal_id(identity),
+        HotelMembership.user_id == subject,
         Role.code == RoleCode.HOTEL_MANAGER, HotelMembership.department_id.is_(None),
     ).correlate(None).exists()
     return await session.scalar(
@@ -99,6 +102,7 @@ async def _deactivate(session, actor, request, locked_user):
         select(Complaint).join(Complaint.review).where(*relevant)
         .order_by(Complaint.id).with_for_update(of=Complaint)
     )).all()
+    await recheck_actor(session, actor)
     instant = await session.scalar(select(func.clock_timestamp()))
     pending = []
     history = await ledgers(session, actor.hotel_id, {ticket.id: ticket for ticket in tickets})
@@ -140,11 +144,12 @@ async def _deactivate(session, actor, request, locked_user):
             await evaluate_locked(session, ticket, instant, strict=False, ledger=history.get(ticket.id))
 
 
-async def _retire(session, request):
+async def _retire(session, actor, request):
     department = await session.scalar(select(Department).where(
         Department.hotel_id == request.hotel_id, Department.id == request.department_id,
         Department.deleted_at.is_(None),
     ).with_for_update())
+    await recheck_actor(session, actor)
     if department is None:
         raise NotFound()
     if (not department.is_active or await session.scalar(select(HotelMembership.id).where(

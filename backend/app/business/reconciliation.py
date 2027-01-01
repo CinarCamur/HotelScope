@@ -13,7 +13,7 @@ from app.models import (
 )
 from app.models.enums import AnalysisStatus, ComplaintStatus, ManualDecision, StepStatus
 
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .analysis import Attempt, lock_review, lock_rows
 from .classification import validate_route
 from .errors import AccessDenied, Conflict, InvalidInput
@@ -84,7 +84,8 @@ class ReconciliationService:
         scope = ReviewLookup.parse(data)
 
         async def operation(session):
-            _, review = await _manager(session, self.identity, scope)
+            actor, review = await _manager(session, self.identity, scope)
+            await recheck_actor(session, actor)
 
             async def rows(model, *order):
                 return await session.scalars(select(model).where(
@@ -123,7 +124,7 @@ class ReconciliationService:
                          "corrected_department_id corrected_severity comment reviewed_by created_at"),
             )
 
-        return await run_write(operation)
+        return await run_write(operation, identity=self.identity)
 
     async def reconcile(self, data: dict) -> tuple[UUID, ...]:
         request = Reconcile.parse(data)
@@ -155,6 +156,7 @@ class ReconciliationService:
                     )):
                 raise Conflict()
             tickets = await lock_rows(session, request, Complaint)
+            await recheck_actor(session, actor)
             current = await session.execute(select(Complaint.id, Complaint.updated_at, event_number())
                                             .where(Complaint.hotel_id == actor.hotel_id,
                                                    Complaint.review_id == review.id))
@@ -197,4 +199,4 @@ class ReconciliationService:
             review.analysis_status = AnalysisStatus.COMPLETED
             return tuple(created)
 
-        return await run_write(operation)
+        return await run_write(operation, identity=self.identity)

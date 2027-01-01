@@ -1,12 +1,14 @@
-"""Public operations use sessions.begin(). Helpers never commit or close the session."""
+"""One business transaction per attempt. Helpers never commit or close the session."""
 
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.database import database_url
 
+from . import actors
 from .errors import BusinessError
 
 if database_url.username != "hotelscope_app":
@@ -21,13 +23,28 @@ business_engine = create_async_engine(
 sessions = async_sessionmaker(business_engine, autobegin=False)
 
 
-async def run_write[T](operation: Callable[[AsyncSession], Awaitable[T]]) -> T:
+@asynccontextmanager
+async def write_transaction(identity: actors.IdentityProvider):
+    """Bind only this attempt. Check again after implicit flush and uniqueness waits."""
+    async with sessions.begin() as session:
+        session.info[actors.WRITER] = identity
+        yield session
+        await session.flush()
+        await actors.authenticated_user_id(session, identity)
+
+
+async def run_write[T](
+    operation: Callable[[AsyncSession], Awaitable[T]], *, identity: actors.IdentityProvider | None = None,
+) -> T:
     """Retry only transactions PostgreSQL reports as aborted, including at commit."""
-    for attempt in range(3):
+    for _ in range(3):
         try:
-            async with sessions.begin() as session:
+            transaction = sessions.begin() if identity is None else write_transaction(identity)
+            async with transaction as session:
                 result = await operation(session)
             return result
         except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001") or attempt == 2:
-                raise BusinessError("Update failed") from None
+            if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001"):
+                break
+    # Raise outside the handler so __context__ cannot retain SQL parameters.
+    raise BusinessError("Update failed")

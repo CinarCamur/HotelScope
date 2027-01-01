@@ -12,7 +12,9 @@ Milestone 4.4B added 25 [session service checks](INTEGRITY_TESTS.md#session-chec
 
 Milestone 4.4C.1 adds HS44C-R01 through HS44C-R03 for credential error classification, inventory consistency and the installed PostgreSQL interface. See the [current inventory](INTEGRITY_TESTS.md#automated-inventory) and [regression backlog](INTEGRITY_TESTS.md#review-regression-backlog). Milestone 4.5A adds [HTTP and proxy checks](INTEGRITY_TESTS.md#http-checks) and opposite-switch and logout-all acknowledgement regressions. Protected business requests and React workflows remain planned.
 
-Milestone 4.5A.1 adds eight distinct [regression tests](INTEGRITY_TESTS.md#http-checks) and extends existing browser, proxy and worker checks. The inventory is 460 discovery methods, 27 opt-in methods and six frontend health tests, totaling 493. The authentication tests use synthetic sessions and disposable PostgreSQL. Business transaction rechecks remain assigned to 4.5B.
+Milestone 4.5A.1 adds eight distinct [regression tests](INTEGRITY_TESTS.md#http-checks) and extends existing browser, proxy and worker checks. The 4.5A.1 inventory was 460 discovery methods, 27 opt-in methods and six frontend health tests, totaling 493.
+
+Milestone 4.5B adds 34 [authenticated business checks](INTEGRITY_TESTS.md#authenticated-business-checks), including HS44C-R09 and R10. The [current inventory](INTEGRITY_TESTS.md#automated-inventory) counts each method and frontend test once. The new cases exercise real session bindings against internal services on disposable PostgreSQL 17. Business HTTP routes remain planned.
 
 Scope is the internal backend on disposable PostgreSQL 17 at v1.3
 (`b83c29e41f06`). The 3.9D journeys started from `baaea0e`. Final pre-merge regressions extend `76f8e44`. See the [demo](DEMO.md) for the
@@ -151,7 +153,7 @@ status only. They are separate from the PostgreSQL test projects.
 
 | ID | Status | Remaining owner and limit |
 | --- | --- | --- |
-| Transport | Deferred | Future authentication and HTTP integration must supply trusted identities and exercise external authorization and error handling. Frontend integration owns business screens and dashboard navigation. |
+| Transport | Deferred | Future business HTTP routes must pass restored session identities and exercise external authorization and error handling. Frontend integration owns business screens and dashboard navigation. |
 | L-01 | Deferred to Milestone 6 | Concurrent dispatch with the same ownership handle can call a provider twice. Database finalization guards prevent duplicate committed outcomes. Require single dispatch per handle and a concurrency test before enabling live providers. |
 | Live analysis | Deferred | Future provider integration and governance own D-66, D-67 and D-69, production masking, calibration, retention and real provider validation. No model quality claim follows from scripted responses. |
 | Operations | Deferred | Future operations work owns deployment scheduling, delivery beyond the inbox and production load validation. Synthetic clocks and query counts establish no throughput guarantee. |

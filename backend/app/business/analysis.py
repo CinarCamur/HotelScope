@@ -16,7 +16,7 @@ from app.models import (
 )
 from app.models.enums import AnalysisLayer, AnalysisStatus, StepStatus, TriggerType
 
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .analysis_contracts import (
     TOPICS, DecisionsEvidence, Failure, Policy, Provider, ReasoningEvidence, Refusal, Request,
     Result, mask, route,
@@ -182,6 +182,8 @@ class AnalysisService:
             hotel = await _hotel(session, scope)
             review = await lock_review(session, scope)
             runs = sorted(await lock_rows(session, scope, AnalysisRun), key=lambda r: r.attempt_number)
+            if trigger == TriggerType.MANUAL:
+                await recheck_actor(session, actor)
             now = await session.scalar(select(func.clock_timestamp()))
             if trigger == TriggerType.AUTOMATIC:
                 if runs or review.analysis_status != AnalysisStatus.PENDING:
@@ -210,7 +212,7 @@ class AnalysisService:
             return await _prepare(session, scope, hotel, review, run, AnalysisLayer.DECISIONS_API,
                                   self.policy, now)
 
-        return await run_write(operation)
+        return await run_write(operation, identity=identity)
 
     async def dispatch(self, job: Dispatch) -> AnalysisStatus:
         """No transaction spans a provider call, including the call after escalation."""

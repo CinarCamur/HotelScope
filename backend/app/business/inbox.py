@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Complaint, ComplaintComment, ComplaintMention, Notification, Review
 
 from .access import visible_complaint
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .discussion import visible_note
 from .discussion_schemas import BatchRead, InboxCursor, InboxLookup, InboxPage, Notice, NoticeLookup
 from .errors import Conflict, NotFound
@@ -107,6 +107,7 @@ class InboxService:
             rows = (await session.execute(
                 selected.order_by(Notification.id).with_for_update(of=Notification)
             )).all()
+            await recheck_actor(session, actor)
             if len(rows) != len(ids):
                 raise NotFound()
 
@@ -124,4 +125,4 @@ class InboxService:
                     .values(read_at=instant).execution_options(synchronize_session=False)
                 )
 
-        await run_write(operation)
+        await run_write(operation, identity=self._identity)

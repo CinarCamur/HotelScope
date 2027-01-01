@@ -1,6 +1,6 @@
 # Authorized reporting · Milestone 3.9C
 
-[ReportService](../backend/app/business/reporting/__init__.py) builds a read-only management report for the academic demonstration. The [contracts](../backend/app/business/reporting/contracts.py) are internal Python inputs and outputs. Authentication, HTTP transport and dashboards remain separate work.
+[ReportService](../backend/app/business/reporting/__init__.py) builds a read-only management report for the academic demonstration. The [contracts](../backend/app/business/reporting/contracts.py) are internal Python inputs and outputs. [Session authorization](AUTHENTICATION.md#business-transaction-authorization) is integrated. Business HTTP transport and dashboards remain planned.
 
 ```python
 from app.business.reporting import ReportService
@@ -11,7 +11,7 @@ report = await ReportService(identity).report(dict(
 response = report.selected.performance.response_sla.compliance
 ```
 
-Supply the trusted identity adapter separately. The caller cannot choose a role, membership or observation time. Unknown fields and malformed inputs produce InvalidInput. Inaccessible scopes and unauthorized filter IDs produce AccessDenied without a lookup result.
+Supply the trusted identity adapter separately. Each report pins one read-only REPEATABLE READ snapshot with its observation timestamp. It checks the bound session once in that snapshot, then resolves the actor, filters and batched evidence there. The validity function still tests deadlines against database wall time when called. A committed logout after authorization does not interrupt this report. A fresh report rejects the revoked session. No activity renewal, authentication-table query or operational write occurs. The caller cannot choose a role, membership or observation time. Unknown fields and malformed inputs produce InvalidInput. Inaccessible scopes and unauthorized filter IDs produce AccessDenied without a lookup result.
 
 ## Visibility and filters
 

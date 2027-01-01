@@ -11,7 +11,7 @@ from app.models import Complaint, ComplaintHistory, Department, HotelMembership,
 from app.models.enums import ComplaintEventType as Event, ComplaintStatus as Status
 
 from .access import visible_complaint
-from .actors import IdentityProvider, resolve_actor
+from .actors import IdentityProvider, recheck_actor, resolve_actor
 from .classification import validate_route
 from .errors import AccessDenied, BusinessError, Conflict, InvalidInput, NotFound
 from .events import (
@@ -22,7 +22,7 @@ from .lifecycle_schemas import (
     ActionPlan, Cancellation, Deadline, Decision, Reasoned, ReturnDecision, Solution, Transition,
 )
 from .policies import ACTIONABLE, Actor, ComplaintScope, RoleCode
-from .sessions import sessions
+from .sessions import write_transaction
 from .sla_alerts import evaluate_locked, ledgers
 from .work_schemas import ChangeReceipt
 
@@ -68,11 +68,12 @@ class LifecycleService:
         return await self._execute("action", ActionPlan.parse(data))
 
     async def _execute(self, command: str, request: Transition) -> ChangeReceipt:
-        for attempt in range(3):
+        for _ in range(3):
             try:
-                async with sessions.begin() as session:
+                async with write_transaction(self._identity) as session:
                     actor = await resolve_actor(session, self._identity, request.hotel_id)
                     ticket = await _lock(session, actor, request)
+                    await recheck_actor(session, actor)
                     ledger = (await ledgers(session, ticket.hotel_id, {ticket.id: ticket}))[ticket.id]
                     if len(ledger.events) != request.expected_event_number:
                         raise Conflict()
@@ -90,8 +91,9 @@ class LifecycleService:
                     result = ChangeReceipt(complaint_id=ticket.id, event_number=event.event_number)
                 return result
             except DBAPIError as error:
-                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001") or attempt == 2:
-                    raise BusinessError("Lifecycle update failed") from None
+                if getattr(error.orig, "sqlstate", None) not in ("40P01", "40001"):
+                    break
+        raise BusinessError("Lifecycle update failed")
 
 
 async def _lock(session: AsyncSession, actor: Actor, request: Transition) -> Complaint:

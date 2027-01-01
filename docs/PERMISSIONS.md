@@ -65,7 +65,7 @@ The [4.4A session interface](AUTHENTICATION.md#session-database-interface) gives
 
 The [4.5A navigation response](AUTHENTICATION.md#implemented-request-examples) rechecks the session binding on the application connection and filters eligible memberships. It grants no authority to perform business operations.
 
-The [4.4B service](AUTHENTICATION.md#internal-session-service) returns a request-scoped global identity. Its synchronous `current_user_id()` cannot establish ongoing validity. Before exposing protected operations, validate the server-held pair in the business transaction after waits and on every retry, then apply the existing scope rules. No caller-selected session reference, user, membership or role can establish authority.
+The [4.4B service](AUTHENTICATION.md#internal-session-service) returns a request-scoped global identity. Its synchronous `current_user_id()` cannot establish ongoing validity. [Business services](AUTHENTICATION.md#business-transaction-authorization) validate the server-held pair in each attempt and recheck authority after locks. No caller-selected session reference, user, membership or role can establish authority.
 
 Milestone 3.8.2 adds `cleanup_required` to [queues and details](BUSINESS_LOGIC.md#complaint-work-and-queues). It flags active or pending work with an ineligible owner or unavailable evidence for authorized managers. Staff always receive false. Pending work with contradictory evidence is frozen and has no actionable proposal reference. The flag derives from the current condition, so reading a notification cannot dismiss it. Managers must investigate the retained assignment and evidence before normal work can resume. No service rewrites immutable events or grants extra repair privileges.
 

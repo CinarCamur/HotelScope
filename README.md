@@ -12,6 +12,8 @@ HotelScope includes a React connection status page, FastAPI health endpoint, Pos
 
 **Milestone 4.5A.1** tightens the [browser contract](docs/AUTHENTICATION.md#http-contract). Omit explicit default ports (`:80` for HTTP and `:443` for HTTPS) from `AUTH_ORIGIN`. Use the exact endpoint paths without trailing slashes and send no body with GET me. The existing loopback example needs no changes. No migration or new dependency is required.
 
+**Milestone 4.5B** connects internal services to [persistent sessions](docs/AUTHENTICATION.md#business-transaction-authorization). Pass the identity from login or passive lookup to the service. Hotel access is checked separately on each call. No business HTTP routes, settings, grants, migrations or dependency changes. See the [authenticated business tests](docs/INTEGRITY_TESTS.md#authenticated-business-checks).
+
 ## Prerequisites
 
 Use Docker Desktop with Linux containers on Windows or macOS (Intel or Apple Silicon). Use Docker Engine **25.0+** for the [health check start interval](https://docs.docker.com/reference/dockerfile/#healthcheck) and Docker Compose **2.20.2+**. Check with `docker version` and `docker compose version`. No host Python, Node.js or database installation is needed.

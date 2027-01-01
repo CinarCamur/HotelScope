@@ -109,7 +109,7 @@ Milestone 3.8 implements [DiscussionService](../backend/app/business/discussion.
 
 ## Transactions and races
 
-For proposed authentication operations see [session concurrency](AUTHENTICATION.md#sessions-and-concurrency) and [changes to access](AUTHENTICATION.md#changes-to-access). Milestone 4.1 leaves the implemented hotel-local deactivation and transaction behavior below unchanged.
+Milestone 4.5B [validates the server-bound identity](AUTHENTICATION.md#business-transaction-authorization) in each human transaction. Recheck the same actor after resource locks before mutation, including on fresh attempts. A final session check after flush can still roll back the whole command. Keep [changes to access](AUTHENTICATION.md#changes-to-access) under the existing lock order.
 
 Follow [service boundaries](../ARCHITECTURE.md#proposed-transaction-and-integration-boundaries) and [v1.2 lock order](DATABASE.md#lock-order-and-active-references) at READ COMMITTED.
 
