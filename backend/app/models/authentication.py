@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, Index, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, CheckConstraint, Index, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import BYTEA, TIMESTAMP, UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -72,7 +72,7 @@ class AuthToken(UUIDPrimaryKey, Base):
         reference(["user_id"], ["users.id"]),
         UniqueConstraint("token_digest"),
         CheckConstraint("octet_length(token_digest) = 32", name="digest"),
-        CheckConstraint("purpose IN ('ACTIVATION','PASSWORD_RESET')", name="purpose"),
+        CheckConstraint("purpose IN ('ACTIVATION','PASSWORD_RESET','SUSPENDED_RESET')", name="purpose"),
         CheckConstraint(
             "isfinite(created_at) AND isfinite(expires_at) AND created_at < expires_at",
             name="expiry",
@@ -102,6 +102,7 @@ class AuthEvent(UUIDPrimaryKey, Base):
     operator_ref: Mapped[UUID | None] = mapped_column(PG_UUID)
     hotel_id: Mapped[UUID | None] = mapped_column(PG_UUID)
     membership_id: Mapped[UUID | None] = mapped_column(PG_UUID)
+    lifecycle_order: Mapped[int | None] = mapped_column(BigInteger)
 
     subject_user: Mapped[User | None] = relationship(
         foreign_keys=[subject_user_id], viewonly=True, lazy="raise",
@@ -156,4 +157,6 @@ class AuthEvent(UUIDPrimaryKey, Base):
         """, name="attribution"),
         Index("ix_auth_events_subject", "subject_user_id", occurred_at.desc()),
         Index("ix_auth_events_time", "occurred_at"),
+        Index("uq_auth_events_lifecycle", "subject_user_id", "lifecycle_order", unique=True,
+              postgresql_where=text("lifecycle_order IS NOT NULL")),
     )

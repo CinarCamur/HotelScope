@@ -2,6 +2,7 @@
 
 import io
 import os
+from copy import deepcopy
 from itertools import combinations
 from unittest.mock import patch
 from uuid import uuid4
@@ -37,6 +38,20 @@ ROUTINES = {
 }
 # Structural PHC test strings only. No usable password is assigned.
 ENCODING = "$argon2id$v=19$m=65536,t=3,p=1$" + "A" * 22 + "$" + "B" * 43
+
+
+def historical_metadata():
+    """Exact pre-4.6C.1 layout on an independent copy, including the old purpose check."""
+    metadata = deepcopy(Base.metadata)
+    events = metadata.tables["auth_events"]
+    index, = [i for i in events.indexes if i.name == "uq_auth_events_lifecycle"]
+    events.indexes.remove(index)
+    sa.Table("auth_events", metadata, extend_existing=True,
+             include_columns=[key for key in events.c.keys() if key != "lifecycle_order"])
+    tokens = metadata.tables["auth_tokens"]
+    check, = [c for c in tokens.constraints if c.name == "ck_auth_tokens_purpose"]
+    check.sqltext = sa.text("purpose IN ('ACTIVATION','PASSWORD_RESET')")
+    return metadata
 
 
 class Environment(DisposableMigrationCase):
@@ -356,18 +371,20 @@ class Populated(HistoricalFixture):
     def historical_scope(self):
         # Preserve the exact 4.2A comparison even though head also supports
         # scoped operator referrals and membership reconciliation.
-        check, = [c for c in Base.metadata.tables["auth_events"].constraints if c.name == "ck_auth_events_scope"]
-        self.enterContext(patch.object(check, "sqltext", sa.text("""
+        metadata = historical_metadata()
+        check, = [c for c in metadata.tables["auth_events"].constraints if c.name == "ck_auth_events_scope"]
+        check.sqltext = sa.text("""
             (event_type IN ('MEMBERSHIP_CREATE','MEMBERSHIP_CLOSE','MEMBERSHIP_REPLACE',
                             'MEMBERSHIP_EMERGENCY','HOTEL_BOOTSTRAP','HOTEL_RECOVERY')
              AND hotel_id IS NOT NULL AND membership_id IS NOT NULL)
             OR (event_type NOT IN ('MEMBERSHIP_CREATE','MEMBERSHIP_CLOSE','MEMBERSHIP_REPLACE',
                                    'MEMBERSHIP_EMERGENCY','HOTEL_BOOTSTRAP','HOTEL_RECOVERY')
                 AND hotel_id IS NULL AND membership_id IS NULL)
-        """)))
+        """)
+        return metadata
 
     def test_inventory_and_metadata_parity(self):
-        self.historical_scope()
+        metadata = self.historical_scope()
         with self.engine.connect() as conn:
             catalog = semantic_catalog(conn)
             self.assertEqual(len(catalog["columns"]), 271)  # Including Alembic
@@ -388,12 +405,12 @@ class Populated(HistoricalFixture):
                 "ix_auth_sessions_user", "ix_auth_sessions_expiry", "ix_auth_tokens_expiry",
                 "uq_auth_tokens_outstanding", "ix_auth_events_subject", "ix_auth_events_time",
             })
-            self.assertEqual(compare_metadata(MigrationContext.configure(conn), Base.metadata), [])
-            assert_catalog(self, conn, Base.metadata)
+            self.assertEqual(compare_metadata(MigrationContext.configure(conn), metadata), [])
+            assert_catalog(self, conn, metadata)
 
     def test_independent_orm_ddl(self):
         """HS42C-R07. Compare server-rendered DDL, rolling back the entire alternate schema."""
-        self.historical_scope()
+        metadata = self.historical_scope()
         with self.admin.connect() as conn:
             def definitions():
                 catalog = semantic_catalog(conn)
@@ -405,7 +422,13 @@ class Populated(HistoricalFixture):
             conn.exec_driver_sql("CREATE SCHEMA public AUTHORIZATION hotelscope_migrator")
             conn.exec_driver_sql("SET LOCAL ROLE hotelscope_migrator")
             conn.exec_driver_sql("SET LOCAL search_path=public")
-            Base.metadata.create_all(conn, checkfirst=False)
+            # Metadata event listeners are not copied by deepcopy. Install
+            # the mapped native types before emitting the historical tables.
+            types = {c.type.name: c.type for t in metadata.tables.values() for c in t.c
+                     if isinstance(c.type, sa.Enum)}
+            for datatype in types.values():
+                datatype.create(conn, checkfirst=False)
+            metadata.create_all(conn, checkfirst=False)
             generated = definitions()
             # Grants are installed by migrations, not MetaData.create_all.
             for catalog in (installed, generated):

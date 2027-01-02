@@ -95,10 +95,10 @@ class CodeFixtures(SessionFixtures):
                     INSERT INTO auth_tokens(id,user_id,purpose,token_digest,created_at,expires_at)
                     VALUES (gen_random_uuid(),%s,'PASSWORD_RESET',%s,
                         now()+make_interval(secs => %s)-interval '15 minutes',now()+make_interval(secs => %s))
-                    RETURNING user_id,created_at,expires_at
+                    RETURNING id,user_id,created_at,expires_at
                 ), evidence AS (
                     INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome,subject_user_id,operator_ref)
-                    SELECT gen_random_uuid(),created_at,gen_random_uuid(),'RESET_ISSUE','SUCCESS',user_id,%s
+                    SELECT id,created_at,gen_random_uuid(),'RESET_ISSUE','SUCCESS',user_id,%s
                     FROM token
                 )
                 SELECT expires_at FROM token
@@ -130,7 +130,8 @@ class Operator(CodeFixtures, unittest.TestCase):
                 self.assertTrue(all(value not in output + errors.decode() for value in (
                     env["OPERATOR_PASSWORD"], "Traceback", "$argon2", "psycopg",
                 )))
-                self.assertEqual(output.count("Private code:"), int(success and action in ("activation", "recovery")))
+                self.assertEqual(output.count("Private code:"),
+                                 int(success and action in ("activation", "recovery", "replacement")))
                 return output
         finally:
             os.close(master)

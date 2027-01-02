@@ -15,7 +15,7 @@ from .sessions import _generate
 PURPOSES = {"activation": "ACTIVATION", "recovery": "PASSWORD_RESET"}
 HOTEL = ("bootstrap", "recover-hotel", "refer")
 SUSPEND = ("suspend", "emergency-suspend")
-COMMANDS = ("create", "receipt", *PURPOSES, *HOTEL, *SUSPEND, "reinstate")
+COMMANDS = ("create", "receipt", *PURPOSES, *HOTEL, *SUSPEND, "compromise", "replacement", "reinstate")
 RECEIPTS = ("ACCOUNT_CREATE", "ACTIVATION_ISSUE", "RESET_ISSUE", "ENROLLMENT",
             "HOTEL_BOOTSTRAP", "HOTEL_RECOVERY", "SUSPENSION", "RESTORATION")
 
@@ -61,11 +61,17 @@ async def _execute(action):
                     raise ValueError()
             if action != "refer":
                 target += f" no-eligible-manager {history}"
+        elif action == "compromise":
+            print("Emergency suspension. Require credential replacement before reinstatement.")
+        elif action == "replacement":
+            suspension = _reference("Current suspension request UUID: ")
+            print("Verify the employee and delivery channel independently. Keep the account suspended.")
+            target += f" {suspension}"
         elif action == "reinstate":
             suspension = _reference("Reviewed suspension request UUID: ")
             print("Verify identity and email, resolve security restrictions, review every hotel, "
                   "department, membership and disputed or frozen assignment. Reconcile outstanding "
-                  "work first. The existing password will work again.")
+                  "work first. If password safety is uncertain, stop and declare compromise.")
             value = _prompt("All reviewed active membership UUIDs, comma-separated, or 'none': ").strip()
             reviewed = [] if value == "none" else [UUID(item.strip()) for item in value.split(",")]
             if len(set(reviewed)) != len(reviewed) or any(not key.int for key in reviewed):
@@ -79,7 +85,7 @@ async def _execute(action):
             raise ValueError()
     if action == "create":
         verifier = await _dummy_verifier()
-    elif action in PURPOSES or action == "refer":
+    elif action in PURPOSES or action in ("refer", "replacement"):
         secret, digest = _generate()
 
     password = os.environ["OPERATOR_PASSWORD"]
@@ -107,6 +113,14 @@ async def _execute(action):
                                   (subject, site, history, operator, request)).fetchone()[0]
             if not isinstance(member, UUID):
                 raise ValueError()
+        elif action == "compromise":
+            if conn.execute("SELECT public.auth_compromise(%s,%s,%s)",
+                            (subject, operator, request)).fetchone()[0] is not True:
+                raise ValueError()
+        elif action == "replacement":
+            if conn.execute("SELECT public.auth_replacement_issue(%s,%s,%s,%s,%s)",
+                            (subject, suspension, digest, operator, request)).fetchone()[0] is not True:
+                raise ValueError()
         elif action in SUSPEND:
             if conn.execute("SELECT public.auth_suspend(%s,%s,%s,%s)",
                             (subject, action == "emergency-suspend", operator, request)).fetchone()[0] is not True:
@@ -122,7 +136,7 @@ async def _execute(action):
                 raise ValueError()
 
     # The connection context committed and closed. No automatic retries.
-    if action in PURPOSES:
+    if action in PURPOSES or action == "replacement":
         print("Private code:", secret.get_secret_value())
     elif action == "receipt":
         print("Recorded:", result)
@@ -130,7 +144,7 @@ async def _execute(action):
         print("Private referral:", secret.get_secret_value())
     elif action in HOTEL:
         print("Manager membership:", member)
-    elif action in SUSPEND:
+    elif action in SUSPEND or action == "compromise":
         print("Account suspended.")
     elif action == "reinstate":
         print("Account reinstated. Fresh login required.")

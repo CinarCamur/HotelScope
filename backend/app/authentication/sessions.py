@@ -14,7 +14,7 @@ from sqlalchemy import text
 from .credentials import (
     CredentialService, InvalidCredentials, _account, _credential_errors, credential_service,
 )
-from .passwords import CredentialsUnavailable, PasswordRejected, _normalize, _verify_password, hash_password
+from .passwords import CredentialsUnavailable, PasswordRejected, _normalize, _supported, _verify_password, hash_password
 
 
 def _generate() -> tuple[SecretStr, bytes]:
@@ -144,11 +144,25 @@ class SessionService:
         if digest is None or purpose not in ("ACTIVATION", "PASSWORD_RESET"):
             raise InvalidCredentials()
         params = {"digest": digest, "purpose": purpose}
+        compromised = None
         async with self._sessions.begin() as session:
             proof = await session.scalar(text("SELECT public.auth_code_proof(:digest,:purpose)"), params)
+            if proof is None and purpose == "PASSWORD_RESET":
+                row = (await session.execute(text("""
+                    SELECT proof, verifier FROM public.auth_replacement_credential(:digest)
+                """), {"digest": digest})).one_or_none()
+                if row and _supported(row.verifier):
+                    params["purpose"] = "SUSPENDED_RESET"
+                    proof, compromised = row.proof, SecretStr(row.verifier)
         if proof is None:
             raise InvalidCredentials()
         replacement = await hash_password(new_password)
+        # A new salt alone cannot establish a different password. The proof
+        # rechecked under lock binds the exact verifier compared here.
+        if compromised and await _verify_password(
+            new_password, compromised, self._credentials._dummy, upgrade=False,
+        ):
+            raise PasswordRejected()
         async with self._sessions.begin() as session:
             redeemed = await session.scalar(text("""
                 SELECT public.auth_code_redeem(:digest,:purpose,:proof,:replacement,:request)

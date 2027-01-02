@@ -121,6 +121,11 @@ class ReviewContracts(unittest.TestCase):
             "auth_create_pending": "hotelscope_operator",
             "auth_operator_receipt": "hotelscope_operator",
             "auth_code_issue": "hotelscope_operator",
+            "auth_replacement_issue": "hotelscope_operator",
+            "auth_compromise": "hotelscope_operator",
+            "auth_replacement_credential": "hotelscope_auth",
+            **dict.fromkeys(("auth_apply_suspension", "auth_current_suspension", "auth_replacement_required",
+                             "auth_issue_grant", "auth_order_event")),
             "auth_code_eligible": None,
             **dict.fromkeys((
                 "auth_lookup", "auth_rehash", "auth_session_issue", "auth_session_lookup",

@@ -16,7 +16,7 @@ import provision
 from app.database import Base, database_url
 from tests.isolated import RUN_ID, check_server, check_url
 from tests.migration_safeguards import OWNER, TARGET, semantic_catalog
-from tests.migration_v14 import ADMIN, APP, AUTH, HEAD, OPERATOR, HistoricalFixture
+from tests.migration_v14 import ADMIN, APP, AUTH, HEAD, OPERATOR, HistoricalFixture, historical_metadata
 from tests.schema_contract import assert_privileges
 
 
@@ -24,6 +24,7 @@ SESSIONS = "d8b74f213ea6"
 CHANGE = "e2a19d3b745c"
 CODES = "f46a7c31b902"
 ADMINISTRATION = "ab62d509fc81"
+LIFECYCLE = "b71c49e60ad2"
 
 
 def seed(state):
@@ -47,9 +48,9 @@ def seed(state):
             return
         case.phase("prepare")
         case.migrate(HEAD)
-        if state in ("sessions", "staged", "change", "codes", "administration"):
+        if state in ("sessions", "staged", "change", "codes", "administration", "lifecycle"):
             with patch("sqlalchemy.create_engine", return_value=case.engine):
-                revisions = {"change": CHANGE, "codes": CODES, "administration": ADMINISTRATION}
+                revisions = {"change": CHANGE, "codes": CODES, "administration": ADMINISTRATION, "lifecycle": LIFECYCLE}
                 command.upgrade(Config("alembic.ini"), revisions.get(state, SESSIONS))
         if state != "staged":
             case.phase("release")
@@ -86,7 +87,7 @@ def seed(state):
                            CASE WHEN scoped THEN (SELECT id FROM hotels ORDER BY id LIMIT 1) END
                     FROM users CROSS JOIN (VALUES (true),(false)) v(scoped) WHERE email='STAFF@example.invalid'
                 """)
-            if state in ("codes", "administration"):
+            if state in ("codes", "administration", "lifecycle"):
                 conn.exec_driver_sql("""
                     INSERT INTO auth_tokens
                     SELECT gen_random_uuid(),id,kind,sha256(uuid_send(gen_random_uuid())),
@@ -97,6 +98,24 @@ def seed(state):
                          ('ACTIVATION','revoked'),('ACTIVATION','expired'),('PASSWORD_RESET','expired')) v(kind,label)
                     WHERE email=CASE WHEN label='expired' THEN 'inactive@example.invalid' ELSE 'STAFF@example.invalid' END
                 """)
+            if state == "lifecycle":
+                subject, candidate = conn.exec_driver_sql("""
+                    INSERT INTO users(id,first_name,last_name,email,password_hash,is_active,activated_at,created_at,updated_at)
+                    SELECT gen_random_uuid(),'Archive','Test',label||'@example.invalid',%s,true,now(),now(),now()
+                    FROM (VALUES ('compromise'),('referral')) v(label) RETURNING id
+                """, ("$argon2id$v=19$m=65536,t=3,p=1$" + "A" * 22 + "$" + "A" * 43,)).scalars().all()
+                request, operator = uuid4(), uuid4()
+                if not conn.exec_driver_sql("""
+                    SELECT auth_refer(%s,(SELECT id FROM hotels WHERE is_active AND deleted_at IS NULL LIMIT 1),
+                                      sha256('referral'),%s,gen_random_uuid())
+                """, (candidate, operator)).scalar_one():
+                    raise AssertionError("Missing referral")
+                if not conn.exec_driver_sql("SELECT auth_compromise(%s,%s,%s)",
+                                            (subject, operator, request)).scalar_one():
+                    raise AssertionError("Missing compromise declaration")
+                if not conn.exec_driver_sql("SELECT auth_replacement_issue(%s,%s,sha256('fixture'),%s,%s)",
+                                            (subject, request, operator, uuid4())).scalar_one():
+                    raise AssertionError("Missing replacement grant")
     finally:
         case.doClassCleanups()
 
@@ -135,6 +154,13 @@ def reparse_pristine(conn):
     index = conn.exec_driver_sql("SELECT pg_get_indexdef('uq_notice_event'::regclass)").scalar_one()
     conn.exec_driver_sql("DROP INDEX uq_notice_event")
     conn.exec_driver_sql(index)
+    trigger = conn.exec_driver_sql("""
+        SELECT pg_get_triggerdef(oid) FROM pg_trigger
+        WHERE tgname='order_lifecycle' AND tgrelid=to_regclass('public.auth_events')
+    """).scalar_one_or_none()
+    if trigger:
+        conn.exec_driver_sql("DROP TRIGGER order_lifecycle ON public.auth_events")
+        conn.exec_driver_sql(trigger)
 
 
 class Archive(unittest.TestCase):
@@ -198,8 +224,9 @@ class Archive(unittest.TestCase):
         with engine.connect() as conn:
             context = MigrationContext.configure(conn)
             self.assertEqual(context.get_current_revision(), self.revision)
-            self.assertEqual(compare_metadata(context, Base.metadata), [])
-        if self.revision == ADMINISTRATION:
+            metadata = Base.metadata if self.revision == LIFECYCLE else historical_metadata()
+            self.assertEqual(compare_metadata(context, metadata), [])
+        if self.revision == LIFECYCLE:
             with patch("sqlalchemy.create_engine", return_value=engine):
                 command.check(Config("alembic.ini"))
         for role in (APP, AUTH, OPERATOR):
@@ -230,6 +257,13 @@ class Archive(unittest.TestCase):
         with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
             command.upgrade(Config("alembic.ini"), ADMINISTRATION)
         self.revision = ADMINISTRATION
+        self.verify()
+        self.upgrade_lifecycle()
+
+    def upgrade_lifecycle(self):
+        with patch("sqlalchemy.create_engine", return_value=self.login(OWNER)):
+            command.upgrade(Config("alembic.ini"), LIFECYCLE)
+        self.revision = LIFECYCLE
         self.verify()
 
 
@@ -329,7 +363,7 @@ class AuthenticationArchive(Archive):
                         expected_users.add(row["user_id"])
         evidence = after["auth_events"]
         new = [evidence.pop(key) for key in evidence.keys() - before["auth_events"].keys()]
-        if self.state == "administration":
+        if self.state in ("administration", "lifecycle"):
             referral, = [row for row in new if row["event_type"] == "ENROLLMENT"]
             original, = [row for row in evidence.values() if row["event_type"] == "ENROLLMENT" and row["hotel_id"]]
             self.assertIsNone(referral["hotel_id"])
@@ -427,11 +461,38 @@ class Administration(AuthenticationArchive):
 
     def test_restored_administration(self):
         self.restore()
+        with patch.dict(os.environ, POSTGRES_DB=self.destination):
+            self.upgrade_lifecycle()
         self.validity(False)
+
+
+class Lifecycle(AuthenticationArchive):
+    state = "lifecycle"
+    revision = LIFECYCLE
+
+    def test_restored_lifecycle(self):
+        self.restore()
+        with self.login(OWNER).connect() as conn:
+            self.assertEqual(conn.exec_driver_sql("""
+                SELECT auth_replacement_required(user_id), revoked_at IS NOT NULL,
+                       auth_code_proof(token_digest,purpose) IS NULL
+                FROM auth_tokens WHERE purpose='SUSPENDED_RESET'
+            """).one(), (True, True, True))
+            subject, site = conn.exec_driver_sql("""
+                SELECT subject_user_id,hotel_id FROM auth_events WHERE event_type='ENROLLMENT'
+                  AND hotel_id IS NOT NULL
+            """).one()
+        # Both restored evidence and the real pre-restore issue survive.
+        # Only the latter uses a slot in the fifteen-minute budget.
+        with self.login(OPERATOR).begin() as conn:
+            for i in range(5):
+                self.assertEqual(conn.exec_driver_sql("""
+                    SELECT auth_refer(%s,%s,sha256(uuid_send(gen_random_uuid())),%s,gen_random_uuid())
+                """, (subject, site, self.operator)).scalar_one(), i < 4)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] not in (["v13"], ["released"], ["sessions"], ["staged"], ["change"], ["codes"],
-                            ["administration"]):
-        sys.exit("Specify v13, released, sessions, staged, change, codes or administration")
+                            ["administration"], ["lifecycle"]):
+        sys.exit("Specify v13, released, sessions, staged, change, codes, administration or lifecycle")
     seed(sys.argv[1])

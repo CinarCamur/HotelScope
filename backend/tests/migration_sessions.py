@@ -12,7 +12,7 @@ from alembic.migration import MigrationContext
 
 import provision
 from tests.isolated import check_server
-from tests.migration_recovery import ADMINISTRATION, CHANGE, CODES, SESSIONS, records
+from tests.migration_recovery import ADMINISTRATION, CHANGE, CODES, LIFECYCLE, SESSIONS, records
 from tests.migration_safeguards import OWNER, TARGET
 from tests.migration_v14 import (
     ADMIN, APP, AUTH, ENCODING, HEAD, OPERATOR, ROUTINES, Environment, HistoricalFixture,
@@ -100,6 +100,29 @@ class Transition(Environment):
             state["constraints"].remove(scope)
             state["scope"] = scope[1:]
         self.assertEqual(codes, restored)
+        offline(command.upgrade, CODES, ADMINISTRATION)
+        administration = self.state()
+        offline(command.upgrade, ADMINISTRATION, LIFECYCLE)
+        with self.engine.connect() as conn:
+            self.assertFalse(conn.exec_driver_sql("""
+                SELECT bool_or(has_function_privilege(role,oid,'EXECUTE'))
+                FROM pg_proc CROSS JOIN unnest(ARRAY['hotelscope_app','hotelscope_auth',
+                                                      'hotelscope_operator']) role
+                WHERE pronamespace='public'::regnamespace
+            """).scalar_one())
+        self.phase("release")
+        self.phase("verify")
+        with patch("sqlalchemy.create_engine", return_value=self.engine), self.assertRaises(sa.exc.DBAPIError):
+            command.downgrade(Config("alembic.ini"), ADMINISTRATION)
+        self.phase("detach")
+        offline(command.downgrade, LIFECYCLE, ADMINISTRATION)
+        restored = self.state()
+        for state in (administration, restored):
+            purpose, = [row for row in state["constraints"] if row.conname == "ck_auth_tokens_purpose"]
+            state["constraints"].remove(purpose)
+            state["purpose"] = purpose[1:]
+        self.assertEqual(administration, restored)
+        offline(command.downgrade, ADMINISTRATION, CODES)
         offline(command.downgrade, CODES, HEAD)
         self.migrate(TARGET)
 
@@ -277,6 +300,142 @@ class Administration(PopulatedSessions):
                     self.rejected(conn, "SELECT * FROM auth_lookup_versioned('x')", "42501")
         with self.admin.begin() as conn:
             conn.exec_driver_sql("GRANT EXECUTE ON FUNCTION auth_usable(uuid) TO hotelscope_app")
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("verify")
+
+
+class Lifecycle(PopulatedSessions):
+    def test_released_upgrade_of_populated_histories(self):
+        """HS46-R02. No invented chronology, authority or lost evidence on retry."""
+        self.upgrade_with_failure(CHANGE)
+        self.upgrade_with_failure(CODES)
+        self.upgrade_with_failure(ADMINISTRATION)
+        actor = uuid4()
+        single, resolved, ambiguous, candidate = (uuid4() for _ in range(4))
+        binding, manager = uuid4(), uuid4()
+        disputed, stale_session, stale_digest = uuid4(), uuid4(), digest()
+        enroll = "SELECT auth_enroll(%s,%s,%s,sha256(%s::bytea),'HOTEL_MANAGER',NULL)"
+        refs = {}
+        with self.engine.begin() as conn:
+            for subject in (single, resolved, ambiguous, candidate, disputed):
+                conn.exec_driver_sql("""
+                    INSERT INTO users(id,first_name,last_name,email,password_hash,is_active,activated_at,created_at,updated_at)
+                    VALUES (%s,'History','Test',%s,%s,true,now(),now(),now())
+                """, (subject, f"{subject}@example.invalid", ENCODING[:-43] + "A" * 43))
+            site = conn.exec_driver_sql("SELECT id FROM hotels WHERE is_active AND deleted_at IS NULL LIMIT 1").scalar_one()
+            for subject in (single, resolved, ambiguous, disputed):
+                refs[subject] = uuid4()
+                self.assertTrue(conn.exec_driver_sql("SELECT auth_suspend(%s,true,%s,%s)",
+                                                     (subject, actor, refs[subject])).scalar_one())
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_reinstate(%s,%s,'{}',%s,%s)",
+                                                 (resolved, refs[resolved], actor, uuid4())).scalar_one())
+            conn.exec_driver_sql("""
+                INSERT INTO hotel_memberships(id,user_id,hotel_id,role_id,joined_at,created_at,updated_at)
+                SELECT %s,%s,%s,id,now(),now(),now() FROM roles WHERE code='HOTEL_MANAGER'
+            """, (manager, resolved, site))
+            conn.exec_driver_sql("""
+                INSERT INTO auth_sessions VALUES (%s,%s,%s,now(),now(),now()+interval '30 min',
+                                                  now()+interval '8 hours',NULL,NULL)
+            """, (binding, resolved, digest()))
+            duplicate = uuid4()
+            conn.exec_driver_sql("""
+                INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome,subject_user_id,operator_ref,reason_code)
+                SELECT gen_random_uuid(),occurred_at-interval '1 day',%s,'SUSPENSION','SUCCESS',%s,%s,'EMERGENCY'
+                FROM auth_events WHERE subject_user_id=%s
+            """, (duplicate, ambiguous, actor, ambiguous))
+            # On a second identity, retain the actual parent restoration
+            # against a superseded reference and a subsequent live session.
+            conn.exec_driver_sql("""
+                INSERT INTO auth_events(id,occurred_at,request_id,event_type,outcome,subject_user_id,operator_ref,reason_code)
+                SELECT gen_random_uuid(),occurred_at-interval '1 hour',gen_random_uuid(),'SUSPENSION',
+                       'SUCCESS',%s,%s,'EMERGENCY' FROM auth_events WHERE subject_user_id=%s
+            """, (disputed, actor, disputed))
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_reinstate(%s,%s,'{}',%s,%s)",
+                                                 (disputed, refs[disputed], actor, uuid4())).scalar_one())
+            conn.exec_driver_sql("""
+                INSERT INTO auth_sessions VALUES (%s,%s,%s,now(),now(),now()+interval '30 min',
+                                                  now()+interval '8 hours',NULL,NULL)
+            """, (stale_session, disputed, stale_digest))
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_session_valid(%s,%s)",
+                                                 (stale_session, disputed)).scalar_one())
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_refer(%s,%s,sha256('old'),%s,%s)",
+                                                 (candidate, site, actor, uuid4())).scalar_one())
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_code_issue(%s,'PASSWORD_RESET',sha256('code'),%s,%s)",
+                                                 (resolved, actor, uuid4())).scalar_one())
+            before = records(conn)
+        # Reproduce the two parent defects without committing a restoration
+        # or changing server time. Preserve both histories for the upgrade.
+        with self.login(OPERATOR).connect() as conn:
+            for kind in ("ACTIVATION", "PASSWORD_RESET"):
+                self.assertFalse(conn.exec_driver_sql(
+                    "SELECT auth_code_issue(%s,%s,%s,%s,%s)", (single, kind, digest(), actor, uuid4()),
+                ).scalar_one())
+            old_review = "SELECT auth_reinstate(%s,%s,'{}',%s,%s)"
+            self.assertFalse(conn.exec_driver_sql(old_review, (ambiguous, duplicate, actor, uuid4())).scalar_one())
+            self.assertTrue(conn.exec_driver_sql(old_review, (ambiguous, refs[ambiguous], actor, uuid4())).scalar_one())
+            conn.rollback()
+        with self.login(APP).connect() as conn:
+            # Confirm concrete parent authority and roll back the grant.
+            self.assertIsNotNone(conn.exec_driver_sql(enroll, (binding, manager, site, b"old")).scalar_one())
+            conn.rollback()
+        self.upgrade_with_failure(LIFECYCLE)
+        with self.engine.connect() as conn:
+            after = records(conn)
+            for row in after["auth_events"].values():
+                self.assertIsNone(row.pop("lifecycle_order"))
+            self.assertTrue(before == after, "Historical data changed")
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_usable(%s)", (resolved,)).scalar_one())
+            self.assertTrue(conn.exec_driver_sql("""
+                SELECT auth_code_proof(sha256('code'),'PASSWORD_RESET') IS NOT NULL
+            """).scalar_one())
+        with self.login(APP).connect() as conn:
+            self.assertIsNone(conn.exec_driver_sql(enroll, (binding, manager, site, b"old")).scalar_one())
+            self.assertFalse(conn.exec_driver_sql("SELECT auth_session_valid(%s,%s)",
+                                                  (stale_session, disputed)).scalar_one())
+        with self.login(AUTH).connect() as conn:
+            self.assertFalse(conn.exec_driver_sql("SELECT * FROM auth_session_lookup(%s)", (stale_digest,)).all())
+            self.assertFalse(conn.exec_driver_sql("SELECT auth_session_touch(%s)", (stale_digest,)).scalar_one())
+            self.assertFalse(conn.exec_driver_sql("SELECT * FROM auth_lookup_versioned(%s)",
+                                                  (f"{disputed}@example.invalid",)).all())
+        with self.login(OPERATOR).begin() as conn:
+            def review(subject, ref):
+                return conn.exec_driver_sql("SELECT auth_reinstate(%s,%s,'{}',%s,%s)",
+                                            (subject, ref, actor, uuid4())).scalar_one()
+
+            self.assertTrue(review(single, refs[single]))
+            self.assertFalse(review(resolved, refs[resolved]))
+            self.assertFalse(review(ambiguous, refs[ambiguous]))
+            self.assertFalse(review(ambiguous, duplicate))
+            current = uuid4()
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_suspend(%s,true,%s,%s)",
+                                                 (ambiguous, actor, current)).scalar_one())
+            self.assertTrue(review(ambiguous, current))
+            self.assertFalse(conn.exec_driver_sql("SELECT auth_refer(%s,%s,sha256('disputed'),%s,%s)",
+                                                  (disputed, site, actor, uuid4())).scalar_one())
+            current = uuid4()
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_suspend(%s,true,%s,%s)",
+                                                 (disputed, actor, current)).scalar_one())
+            self.assertTrue(review(disputed, current))
+            self.assertTrue(conn.exec_driver_sql("SELECT auth_refer(%s,%s,sha256('fresh'),%s,%s)",
+                                                 (candidate, site, actor, uuid4())).scalar_one())
+        with self.login(APP).begin() as conn:
+            self.assertIsNotNone(conn.exec_driver_sql(enroll, (binding, manager, site, b"fresh")).scalar_one())
+            self.assertFalse(conn.exec_driver_sql("SELECT auth_session_valid(%s,%s)",
+                                                  (stale_session, disputed)).scalar_one())
+        with self.assertRaises(provision.psycopg.errors.RaiseException):
+            self.phase("detach")
+        for role in (APP, AUTH, OPERATOR):
+            with self.login(role).connect() as conn:
+                assert_privileges(self, conn, revision=LIFECYCLE, role=role)
+                self.rejected(conn, "SELECT lifecycle_order FROM auth_events", "42501")
+                self.rejected(conn, "SELECT auth_replacement_required(gen_random_uuid())", "42501")
+                if role != AUTH:
+                    self.rejected(conn, "SELECT * FROM auth_replacement_credential(sha256('test'))", "42501")
+                if role != OPERATOR:
+                    self.rejected(conn, "SELECT auth_compromise(gen_random_uuid(),gen_random_uuid(),gen_random_uuid())",
+                                  "42501")
+        with self.admin.begin() as conn:
+            conn.exec_driver_sql("ALTER TABLE auth_events DISABLE TRIGGER order_lifecycle")
         with self.assertRaises(provision.psycopg.errors.RaiseException):
             self.phase("verify")
 

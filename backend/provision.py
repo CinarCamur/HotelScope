@@ -81,6 +81,8 @@ def authentication(conn, phase, credentials):
             version = runpy.run_path("alembic/versions/f46a7c31b902_account_codes.py")
         elif installed == [("ab62d509fc81",)]:
             version = runpy.run_path("alembic/versions/ab62d509fc81_administration.py")
+        elif installed == [("b71c49e60ad2",)]:
+            version = runpy.run_path("alembic/versions/b71c49e60ad2_lifecycle.py")
     conn.execute(version["check_revision"](version["revision" if target else "down_revision"]))
     for name, password in passwords.items():
         ensure_login(conn, name, password, create=not target)
@@ -172,7 +174,8 @@ def recover(source, credentials, destination, state, operator=None):
             UPDATE public.auth_tokens SET revoked_at = greatest(created_at, clock_timestamp())
             WHERE used_at IS NULL AND revoked_at IS NULL
         """)
-        if conn.execute("SELECT version_num FROM public.alembic_version").fetchone() == ("ab62d509fc81",):
+        revision, = conn.execute("SELECT version_num FROM public.alembic_version").fetchone()
+        if revision in ("ab62d509fc81", "b71c49e60ad2"):
             # A backup may precede use or revocation of an operator referral.
             # Burn its correlation ID just as consumption would, without a grant.
             conn.execute("""
