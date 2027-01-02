@@ -1,23 +1,109 @@
+@import "@fontsource-variable/inter";
 @import "tailwindcss" source(".");
 
-@theme inline {
-  --color-background: var(--color-slate-50);
-  --color-foreground: var(--color-slate-950);
-  --color-card: var(--color-white);
-  --color-card-foreground: var(--color-slate-900);
-  --color-muted-foreground: var(--color-slate-600);
-  --color-border: var(--color-slate-200);
-  --color-primary: var(--color-indigo-600);
-  --color-primary-foreground: var(--color-white);
+:root {
+  color-scheme: dark;
+  --primary: #b794f6;
+  --success: #6ee7b7;
+  --danger: #fb7185;
+  --warning: #fbbf24;
+  --raised: #202229;
+}
+
+@theme {
+  --font-sans: "Inter Variable", sans-serif;
+  --color-background: #101114;
+  --color-foreground: #f5f5f7;
+  --color-card: #181a20;
+  --color-card-foreground: #f5f5f7;
+  --color-muted-foreground: #a1a1aa;
+  --color-border: #343640;
+  --color-primary: #b794f6;
+  --color-primary-foreground: #151020;
 }
 
 @layer base {
-  * {
-    @apply border-border;
-  }
+  * { @apply border-border; }
+  body { @apply bg-background text-foreground antialiased; }
+  button, a { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .6; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+  svg.lucide { width: 1.3em; height: 1.3em; stroke-width: 1.7; flex: none; }
+  h1, h2, .brand { font-weight: 700; letter-spacing: -.03em; line-height: 1.25; }
+  h1 { font-size: 2em; }
+  h2 { font-size: 1.4em; }
+  label { display: block; font-size: .9em; font-weight: 550; margin: 1.5em 0 .5em; }
+  input { min-width: 0; flex: 1; }
+  input:focus { outline: none; }
+}
 
-  body {
-    @apply bg-background text-foreground antialiased;
-    background-image: radial-gradient(ellipse at top, var(--color-indigo-50), transparent 65%);
-  }
+.brand, .field, .primary, .control, .membership {
+  display: flex;
+  align-items: center;
+  gap: .75em;
+}
+.brand { font-size: 1.5em; gap: .38em; font-weight: 650; }
+.brand img { width: 1.28em; }
+.primary, .field, .control, textarea {
+  border: 1px solid #424550;
+  border-radius: .55em;
+  background: var(--color-card);
+  padding: 0 1em;
+  height: 2.75em;
+}
+.field { color: #bdbec8; padding: 0 .85em; }
+.field input { color: var(--color-foreground); height: 100%; }
+.field:focus-within { border-color: var(--primary); }
+.primary {
+  justify-content: center;
+  background: var(--primary);
+  color: var(--color-primary-foreground);
+  font-weight: 650;
+  border-color: transparent;
+}
+.primary:enabled:hover { background: #c4a7ff; }
+.control:enabled:hover { background: var(--raised); }
+.account {
+  min-height: 100dvh;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 1.5rem;
+  padding: 4rem 1rem 1.5rem;
+}
+.split {
+  display: grid;
+  grid-template-columns: 1fr 1.05fr;
+  width: min(64rem, calc(100vw - 2rem));
+  background: var(--color-card);
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+  border-radius: 1.25rem;
+  box-shadow: 0 16px 50px #0002;
+}
+.art {
+  background: #16151e;
+  border-right: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.art .brand { margin: 2.5rem; }
+.hotel-art { width: 100%; }
+.split section { align-self: center; padding: clamp(2rem, 5vw, 4.5rem); overflow-wrap: anywhere; }
+.split p, dialog p { color: var(--color-muted-foreground); margin-top: .6em; }
+.split .field { background: #121319; height: 3em; }
+.split .primary, dialog .primary { width: 100%; margin-top: 1.75em; height: 3em; }
+.account > a, aside a { color: var(--color-muted-foreground); font-size: .84em; }
+.account a:hover, aside a:hover { color: white; }
+.split [role=alert] { color: var(--danger); font-size: .9em; margin-bottom: 1em; }
+.membership { padding: 1em 0; border-bottom: 1px solid var(--color-border); }
+.membership small { display: block; color: var(--primary); text-transform: capitalize; }
+@media (max-width: 760px) {
+  .split { grid-template-columns: minmax(0, 1fr); max-width: 28rem; }
+  .art { background: none; border: none; }
+  .art .brand { margin: 2rem 2rem 0; font-size: 1.25rem; }
+  .hotel-art { display: none; }
+  .split h1 { font-size: 1.65rem; }
+  .split section { padding: 2rem 1.5rem; }
 }

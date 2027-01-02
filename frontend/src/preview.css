@@ -1,0 +1,187 @@
+.dashboard {
+  --space: 1.35em;
+  font-size: clamp(14px, 1.12vw, 18px);
+  display: grid;
+  grid-template-columns: clamp(205px, 16.65vw, 280px) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+.dashboard :where(header, button, span, strong, em, small, aside, .metrics > div > div) {
+  display: flex;
+  align-items: center;
+  gap: .85em;
+}
+.dashboard button { text-align: left; }
+.dashboard aside {
+  background: #0d0e12;
+  border-right: 1px solid var(--color-border);
+  flex-direction: column;
+  padding: 0 .6em 1.3em;
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow: auto;
+  gap: 1.55em;
+}
+.dashboard .brand { height: 3em; flex: none; }
+.toolbar { height: 4.5em; }
+.dashboard nav { width: 100%; display: grid; gap: .35em; }
+.dashboard nav button { gap: 1.15em; padding: .72em 1.15em; border-radius: .65em; font-weight: 500; }
+.dashboard nav svg, .ticket svg, .breakdown svg, .metrics span svg, .bell svg { width: 1.5em; height: 1.5em; }
+.dashboard nav button:hover, .ticket:hover { background: var(--raised); }
+.dashboard nav button[aria-current] { background: #705d9b; color: white; }
+.dashboard aside a { margin-top: auto; }
+.dashboard .toolbar {
+  border-bottom: 1px solid var(--color-border);
+  padding: 0 var(--space);
+  justify-content: space-between;
+  gap: 1.5em;
+}
+.hotel { width: 15em; }
+.hotel svg:last-child { margin-left: auto; }
+.search { width: 44%; margin: auto; }
+.search input { font-size: .94em; }
+.search input::placeholder { color: #cacbd4; }
+.search kbd { background: #262830; border: 1px solid #484a54; border-radius: .4em; padding: .1em .55em; font-size: .8em; }
+.bell { position: relative; }
+.bell::after {
+  content: ""; position: absolute; top: -.35em; right: -.4em;
+  width: .68em; height: .68em; background: var(--primary); border-radius: 50%;
+}
+.dashboard .profile { gap: .7em; font-size: .94em; padding-left: 1.6em; position: relative; }
+.profile::before { position: absolute; left: 0; height: 80%; content: ""; border-left: 1px solid var(--color-border); }
+.profile b { display: grid; place-items: center; border-radius: 50%; background: var(--primary); color: #151020; width: 2.4em; height: 2.4em; }
+.dashboard main { display: grid; gap: var(--space); padding: 1.55em 1.1em 1.5em var(--space); grid-template-columns: minmax(0, 1fr); }
+.dashboard .page-heading { gap: 1.1em; }
+.page-heading h1, .chart h2 { margin-right: auto; }
+.page-heading .control svg:last-child { margin-left: 1.2em; }
+.panel, .dashboard dialog {
+  background: var(--color-card);
+  border: 1px solid #41434e;
+  border-radius: .75em;
+}
+.metrics { padding: 1.15em 0; display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
+.metrics > div { padding: 0 9%; }
+.metrics > div + div { border-left: 1px solid #50525b; }
+.dashboard .metrics > div > div { justify-content: space-between; margin-top: .55em; }
+.metrics strong { font-size: 2.6em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.metrics strong + svg { width: 50%; }
+.attention { padding: .75em .85em .35em; }
+.attention h2 { font-size: 1.5em; padding-left: .3em; margin-bottom: .5em; }
+.dashboard .ticket {
+  padding: .51em .7em;
+  width: 100%;
+  border-top: 1px solid #41444e;
+  display: grid;
+  grid-template-columns: 12% 31.5% 23.5% 15.5% 1fr auto;
+  gap: 0;
+  --severity: #ffad47;
+}
+.ticket span:first-child, .headings { font-family: ui-monospace, monospace; }
+.dashboard .headings { border: 0; color: #c8c9d3; padding: .55em .82em; text-transform: uppercase; font-size: .86em; font-weight: 600; }
+.dashboard .critical { --severity: var(--danger); }
+.ticket strong { font-weight: 550; }
+.ticket strong svg, .ticket em { color: var(--severity); }
+.ticket em {
+  background: color-mix(in srgb, var(--severity) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--severity) 20%, transparent);
+  font-style: normal;
+  font-weight: 600;
+  justify-self: start;
+  border-radius: .48em;
+  padding: .1em 1em;
+}
+.ticket em svg { width: 1.1em; height: 1.1em; }
+.dashboard .ticket em + em { padding-inline: .65em; gap: .7em; }
+.charts { display: grid; grid-template-columns: 1.31fr 1fr; gap: var(--space); }
+.charts > section, .breakdown { padding: .75em 1.1em 1.05em; min-height: 18.5em; }
+.charts h2, .breakdown h2 { font-size: 1.28em; }
+.breakdown { display: grid; grid-template-rows: 2.65em repeat(5,1fr); }
+.dashboard .breakdown > div { display: grid; align-items: center; grid-template-columns: auto 8.6em 1fr 1.7em; gap: .65em; font-size: .95em; }
+.breakdown span { justify-self: end; }
+.bar { display: flex; height: .9em; background: #4d505a; border-radius: .32em; overflow: hidden; }
+.bar i:first-child { background: #d65f6a; }
+.bar i:last-child { background: #fda650; }
+.dashboard .chart header { gap: 1.6em; flex-wrap: wrap; }
+.dashboard .chart small { font-size: .8em; gap: .65em; }
+.chart i { border-radius: 50%; width: .88em; height: .88em; }
+.plot {
+  position: relative;
+  margin: 2.2em .15em 2em 2.2em;
+  height: 13.75em;
+  border-left: 1px solid #666873;
+  font-size: .84em;
+}
+.plot svg { position: absolute; width: 100%; height: 100%; }
+.dashboard .plot span {
+  position: absolute;
+  display: block;
+  width: calc(100% + 2.2em);
+  margin-left: -2.2em;
+  transform: translateY(50%);
+  background: linear-gradient(#51545f,#51545f) right center / calc(100% - 1.9em) 1px no-repeat;
+}
+.plot b { position: absolute; top: 105%; transform: translateX(-50%); font-weight: 450; }
+.stack, .dashboard dialog { padding: 1.4em; }
+.stack > *, .dashboard dialog .control, .dashboard dialog a { margin-top: 1em; display: flex; }
+.stack h2 { margin: 0; }
+.stack p { overflow-wrap: anywhere; display: block; border-top: 1px solid var(--color-border); padding-top: 1em; }
+.stack a, .dashboard dialog a { color: var(--primary); }
+.dashboard dialog { margin: auto; width: min(26em, 92vw); color: inherit; }
+.dashboard dialog::backdrop { background: #0009; }
+.dashboard dialog header { justify-content: space-between; }
+.dashboard textarea { width: 100%; height: auto; padding: .75em; background: var(--color-background); }
+.dashboard .mobile { display: none; }
+
+@media (max-width: 1180px) {
+  .dashboard { --space: 1em; }
+  .dashboard .chart header { gap: .7em; }
+  .charts { grid-template-columns: 1.15fr 1fr; }
+  .chart h2 { width: 100%; }
+  .plot { height: 12em; }
+  .dashboard .ticket strong { gap: .5em; }
+  .dashboard .toolbar { gap: 1em; }
+  .dashboard .profile span { display: none; }
+}
+@media (max-width: 1020px) {
+  .dashboard { display: block; }
+  .dashboard aside { display: none; }
+  .dashboard aside.open { display: flex; position: fixed; z-index: 3; width: 16em; }
+  .dashboard .mobile { display: flex; }
+  .scrim { position: fixed; inset: 0; z-index: 2; background: #0009; }
+  .metrics > div { padding: 0 6%; }
+}
+@media (max-width: 800px) {
+  .charts { grid-template-columns: minmax(0,1fr); }
+  .dashboard .ticket { grid-template-columns: 16% 38% 19% 1fr auto; }
+  .dashboard .ticket span:nth-child(3), .search kbd { display: none; }
+  .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 1em; }
+  .metrics > div:nth-child(3) { border: 0; }
+  .dashboard .toolbar { flex-wrap: wrap; height: auto; padding-block: 1em; }
+  .search { order: 1; width: 100%; }
+  .hotel { margin-right: auto; }
+}
+@media (max-width: 600px) {
+  .dashboard { --space: .85em; }
+  .dashboard main { padding: var(--space); }
+  .dashboard .page-heading { flex-wrap: wrap; gap: .6em; }
+  .page-heading h1 { width: 100%; font-size: 1.75em; }
+  .page-heading button { font-size: .92em; }
+  .dashboard .page-heading .control { margin-right: auto; }
+  .page-heading .control svg:last-child { margin: 0; }
+  .dashboard .profile { padding: 0; }
+  .profile svg, .profile::before { display: none; }
+  .dashboard .hotel { width: auto; font-size: .93em; padding-inline: .6em; gap: .5em; }
+  .dashboard .metrics span { font-size: .9em; gap: .45em; }
+  .metrics strong { font-size: 2em; }
+  .attention h2 { font-size: 1.25em; padding: .25em 0; }
+  .dashboard .ticket { grid-template-columns: 1fr auto auto; gap: .55em; padding: .8em 0; }
+  .dashboard .headings, .ticket > svg { display: none; }
+  .ticket strong { grid-column: 1 / 4; grid-row: 1; }
+  .ticket em, .ticket span { font-size: .86em; }
+  .dashboard .chart small { font-size: .76em; }
+  .dashboard .chart header { gap: .55em; }
+  .dashboard .breakdown > div { font-size: .88em; }
+  .plot { height: 10em; }
+  .charts > section { min-height: auto; }
+  .charts .breakdown { min-height: 17em; }
+}

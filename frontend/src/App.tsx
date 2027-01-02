@@ -1,107 +1,86 @@
-import { useEffect, useState } from "react"
-import { Database, Hotel, RefreshCw, Server, type LucideIcon } from "lucide-react"
-import { Card, CardContent } from "@/components/ui/card"
-import { cn } from "@/lib/utils"
-import { checkHealth, type Health, type Status } from "@/health"
+import { lazy, Suspense, useLayoutEffect, useState, type FormEvent } from "react"
+import { ArrowRight, Building2, Eye, EyeOff, LayoutDashboard, LockKeyhole, Mail } from "lucide-react"
+import { createSession, type AccountState } from "./auth"
+import { Brand } from "./Brand"
+import { HotelArt } from "./HotelArt"
+import Status from "./Status"
 
-const colors: Record<Status, string> = {
-  Checking: "bg-slate-100 text-slate-600",
-  Connected: "bg-emerald-50 text-emerald-800",
-  Unavailable: "bg-red-50 text-red-700",
-  Unknown: "bg-amber-50 text-amber-800",
+const Preview = import.meta.env.DEV ? lazy(() => import("./Preview")) : null
+
+type LoginProps = {
+  onLogin: (email: string, password: string) => void
+  busy: boolean
+  error?: string
 }
 
-type ServiceProps = {
-  icon: LucideIcon
-  name: string
-  technology: string
-  status: Status
-}
+function Login({ onLogin, busy, error }: LoginProps) {
+  const [visible, setVisible] = useState(false)
 
-function Service({ icon: Icon, name, technology, status }: ServiceProps) {
-  return (
-    <div className="flex items-center gap-3 py-5 sm:gap-4 sm:py-6">
-      <div className="rounded-xl bg-indigo-50 p-2.5 text-primary">
-        <Icon size={21} aria-hidden />
-      </div>
-      <div className="grow">
-        <h2 className="font-semibold">{name}</h2>
-        <p className="text-sm text-muted-foreground">{technology}</p>
-      </div>
-      <span className={cn("flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium", colors[status])}>
-        <span className="size-1.5 rounded-full bg-current" />
-        {status}
-      </span>
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const form = event.currentTarget
+    const data = new FormData(form)
+    form.password.value = ""
+    onLogin(String(data.get("email")).trim(), String(data.get("password")))
+  }
+
+  return <form onSubmit={submit}>
+    <h1>Welcome back</h1>
+    <p>Sign in to your HotelScope account.</p>
+    <label htmlFor="email">Work email</label>
+    <div className="field"><Mail /><input id="email" name="email" type="email" placeholder="you@hotel.com" autoComplete="username" required /></div>
+    <label htmlFor="password">Password</label>
+    <div className="field"><LockKeyhole />
+      <input id="password" name="password" type={visible ? "text" : "password"} placeholder="Enter your password" autoComplete="current-password" required />
+      <button type="button" aria-label={visible ? "Hide password" : "Show password"} onClick={() => setVisible(!visible)}>
+        {visible ? <EyeOff /> : <Eye />}
+      </button>
     </div>
-  )
+    {error && <p role="alert">{error}</p>}
+    <button className="primary" disabled={busy}>{busy ? "Signing in…" : "Sign in"}<ArrowRight /></button>
+  </form>
+}
+
+function Account() {
+  const [state, setState] = useState<AccountState>({ phase: "checking" })
+  const [session] = useState(() => createSession(setState))
+
+  useLayoutEffect(() => {
+    void session.start()
+    return session.stop
+  }, [session])
+
+  return <main className="account">
+    <div className="split">
+      <div className="art"><Brand /><HotelArt /></div>
+      <section>
+        {state.phase === "checking" ? <p role="status">Checking session…</p> : state.phase === "authenticated" ? <>
+          <h1>{state.user.display_name}</h1>
+          <p>{state.user.hotels.length ? "Your hotel access" : "You have no active hotel memberships."}</p>
+          {state.user.hotels.map(hotel => <div className="membership" key={hotel.hotel_id}>
+            <Building2 /><div>{hotel.display_name}<small>{hotel.role_code.replaceAll("_", " ").toLowerCase()} {hotel.department_name}</small></div>
+          </div>)}
+          <button className="primary" onClick={session.signOut}>Sign out</button>
+        </> : <>
+          {state.notice && <p role="alert">{state.notice}</p>}
+          <Login onLogin={session.signIn} busy={state.pending} error={state.error} />
+        </>}
+        {import.meta.env.DEV && (
+          <a className="mt-[1.75em] flex items-center justify-center gap-[.75em] text-[.9em] font-medium text-primary" href="/preview">
+            <LayoutDashboard /> Preview sample dashboard
+          </a>
+        )}
+      </section>
+    </div>
+    <a href="/status">System status</a>
+  </main>
 }
 
 export default function App() {
-  const [health, setHealth] = useState<Health>({ backend: "Checking", database: "Checking" })
-  const [checked, setChecked] = useState<Date>()
-  const [refreshing, setRefreshing] = useState(true)
-
-  useEffect(() => {
-    if (!refreshing) {
-      const timer = setTimeout(() => setRefreshing(true), 15000)
-      return () => clearTimeout(timer)
-    }
-
-    const controller = new AbortController()
-    // Allow for database initialization on the first check only.
-    const retryUntil = performance.now() + 5000
-    let retry: number | undefined
-    async function refresh() {
-      const result = await checkHealth(controller.signal)
-      if (controller.signal.aborted) return
-      if (!checked && result.backend === "Unavailable" && performance.now() < retryUntil) {
-        retry = window.setTimeout(refresh, 1000)
-        return
-      }
-      setHealth(result)
-      setChecked(new Date())
-      setRefreshing(false)
-    }
-
-    void refresh()
-    return () => {
-      clearTimeout(retry)
-      controller.abort()
-    }
-  }, [refreshing, checked])
-
-  return (
-    <main className="mx-auto flex min-h-dvh max-w-xl flex-col justify-center px-4 py-10">
-      <header className="mb-8 flex items-center gap-2.5">
-        <div className="rounded-xl bg-primary p-2 text-primary-foreground shadow-sm">
-          <Hotel size={24} aria-hidden />
-        </div>
-        <span className="text-xl font-bold tracking-tight">HotelScope</span>
-        <span className="ml-auto text-sm text-muted-foreground">Local development</span>
-      </header>
-      <Card className="gap-0 overflow-hidden rounded-2xl py-0">
-        <CardContent className="px-4 sm:px-7">
-          <div className="flex items-center justify-between border-b py-6">
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">System status</h1>
-            <button
-              className="flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium shadow-xs hover:bg-slate-50 disabled:cursor-wait"
-              disabled={refreshing}
-              onClick={() => setRefreshing(true)}
-            >
-              <RefreshCw size={15} className={refreshing ? "motion-safe:animate-spin" : ""} aria-hidden />
-              Refresh
-            </button>
-          </div>
-          <div className="divide-y" aria-live="polite">
-            <Service icon={Server} name="Backend API" technology="FastAPI" status={health.backend} />
-            <Service icon={Database} name="Database" technology="PostgreSQL" status={health.database} />
-          </div>
-        </CardContent>
-        <footer className="flex flex-wrap justify-between gap-2 border-t bg-slate-50 px-4 py-4 text-xs text-muted-foreground sm:px-7">
-          <span>{checked ? `Last checked at ${checked.toLocaleTimeString()}` : "Checking connections…"}</span>
-          <span>Updates every 15s</span>
-        </footer>
-      </Card>
-    </main>
-  )
+  if (location.pathname === "/status") return <Status />
+  if (Preview && location.pathname === "/preview") {
+    return <Suspense fallback={null}><Preview /></Suspense>
+  }
+  return <Account />
 }
